@@ -9,6 +9,7 @@ import copy
 import json
 import logging
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Self
 
@@ -20,6 +21,7 @@ from quiver.reducer import ReducePolicy, Reducer, ResultStore
 from quiver.retrieval.dense import DenseIndex, make_embedder
 from quiver.retrieval.hybrid import HybridRetriever
 from quiver.security import Finding, screen
+from quiver.signals import is_read_only
 from quiver.upstream import UpstreamPool
 from quiver.usage import UsageStore
 
@@ -90,6 +92,11 @@ class Gateway:
         self.loadout: list[str] = []
         self.on_loadout_change = None  # async callback set by the server
         self.loop_guard = LoopGuard()
+        # Read-only call memo: (session, tool, canonical arguments) -> (time, result).
+        self._memo: OrderedDict[tuple[str, str, str], tuple[float, dict[str, Any], Any]] = OrderedDict()
+        self.memo_max = 512
+        self.clock = time.monotonic
+        self.memo_stats = {"hits": 0, "stored": 0, "cleared": 0}
 
     # ---------- lifecycle ----------
     async def __aenter__(self) -> Self:
@@ -205,6 +212,16 @@ class Gateway:
             if hint:
                 msg += f" To get {', '.join(missing)}, call {hint} first."
             return CallOutcome({"content": [{"type": "text", "text": msg}], "isError": True}, rec.qualified, 0, 0, 0)
+        memo_key = None
+        ttl = self.config.settings.memo_ttl_s
+        if ttl > 0:
+            if is_read_only(rec):
+                memo_key = (session, rec.qualified, json.dumps(arguments or {}, sort_keys=True, default=str))
+                hit = self._memo.get(memo_key)
+                if hit and self.clock() - hit[0] <= ttl:
+                    return self._memo_answer(rec, arguments, session, hit)
+            else:
+                self._forget_session(session)  # a write may change what any earlier read returned
         t0 = time.perf_counter()
         try:
             raw = await self.pool.call(rec.server, rec.name, arguments or {})
@@ -230,11 +247,38 @@ class Gateway:
             result["content"] = result["content"] + [{"type": "text", "text": nudge}]
         self.usage.record_call(session, rec.qualified, not raw.get("isError"), red.original_chars, ms,
                                arguments=arguments or {}, result=raw)
+        if memo_key and not raw.get("isError"):
+            self._memo[memo_key] = (self.clock(), copy.deepcopy(result), copy.deepcopy(raw.get("content", [])))
+            self._memo.move_to_end(memo_key)
+            self.memo_stats["stored"] += 1
+            while len(self._memo) > self.memo_max:
+                self._memo.popitem(last=False)
         if rec.qualified not in self.loadout and self.config.settings.expose == "loadout":
             self.loadout.append(rec.qualified)
             if self.on_loadout_change:
                 await self.on_loadout_change([rec.qualified])
         return CallOutcome(result, rec.qualified, ms, red.original_chars, red.reduced_chars)
+
+    def _memo_answer(self, rec: ToolRecord, arguments, session: str, hit) -> CallOutcome:
+        at, stored, raw_content = hit
+        self.memo_stats["hits"] += 1
+        result = copy.deepcopy(stored)
+        age = max(0, int(self.clock() - at))
+        result["content"] = list(result.get("content") or []) + [{
+            "type": "text",
+            "text": f"[quiver: same call {age}s ago; this is that result, not fetched again.]",
+        }]
+        nudge = self.loop_guard.check(session, rec.qualified, arguments or {}, raw_content, self.loadout)
+        if nudge:
+            result["content"].append({"type": "text", "text": nudge})
+        return CallOutcome(result, rec.qualified, 0, 0, 0)
+
+    def _forget_session(self, session: str) -> None:
+        stale = [k for k in self._memo if k[0] == session]
+        for k in stale:
+            del self._memo[k]
+        if stale:
+            self.memo_stats["cleared"] += len(stale)
 
     async def _heal_unknown(self, name: str, arguments: dict[str, Any] | None, session: str) -> CallOutcome:
         """The model called a tool that doesn't exist. Find what it meant and load it."""
