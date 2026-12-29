@@ -13,6 +13,7 @@ import anyio
 
 from quiver import __version__
 from quiver.config import Config, load_config
+from quiver.errors import QuiverError
 
 SAMPLE = """\
 # Quiver configuration. Every server below sits behind the gateway; your agent sees only
@@ -249,6 +250,7 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="quiver", description="Smart MCP tool-loadout gateway")
     ap.add_argument("--version", action="version", version=f"quiver {__version__}")
     ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("--debug", action="store_true", help="show the full traceback of an error")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def common(p):
@@ -339,7 +341,26 @@ def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.WARNING, stream=sys.stderr, format="%(levelname)s %(message)s"
     )
-    args.fn(args)
+    try:
+        args.fn(args)
+    except BaseException as e:
+        err = user_error(e)
+        if err is None or args.debug:
+            raise
+        print(f"quiver: {err}", file=sys.stderr)
+        sys.exit(2)
+
+
+def user_error(e: BaseException) -> QuiverError | None:
+    """The user-fixable error behind ``e`` (directly, or as the only kind inside an
+    exception group raised out of a task group), else None: a bug keeps its traceback."""
+    if isinstance(e, QuiverError):
+        return e
+    if isinstance(e, BaseExceptionGroup):
+        found = [user_error(x) for x in e.exceptions]
+        if found and all(found):
+            return found[0]
+    return None
 
 
 if __name__ == "__main__":
