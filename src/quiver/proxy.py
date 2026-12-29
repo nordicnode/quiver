@@ -87,6 +87,12 @@ UPSTREAM_FLAG = {"anthropic": "--upstream", "openai": "--openai-upstream"}
 FORMAT_NAME = {"anthropic": "Anthropic-format", "openai": "OpenAI-format"}
 CAPABILITY_TTL_S = 7 * 24 * 3600  # re-check a remembered upstream capability after a week
 MODES = ("auto", "native", "pinned", "inline")
+# The field that caps the output, per wire format, in the order to try them on an upstream not
+# known yet: Anthropic has one; Chat Completions has OpenAI's current field and the older one
+# that compatible servers may know instead (see LoadoutProxy.cap_fields).
+OUTPUT_CAP_FIELDS = {"anthropic": ("max_tokens",), "openai": ("max_completion_tokens", "max_tokens")}
+OUTPUT_CAP_FIELDS_ANY = ("max_tokens", "max_completion_tokens", "max_output_tokens")
+OUTPUT_CAP = "output_cap_field"  # CapabilityCache feature
 MAX_BREAKPOINTS = 4  # Anthropic's limit per request
 NO_TOOLS = "I could not find the right tools for this request."
 SEARCH_TASK_SCHEMA = {
@@ -368,7 +374,7 @@ class CapabilityCache:
             try:
                 data = json.loads(self.path.read_text())
                 self._entries = {k: v for k, v in data.items()
-                                 if isinstance(v, dict) and isinstance(v.get("native"), bool)}
+                                 if isinstance(v, dict) and (isinstance(v.get("native"), bool) or "value" in v)}
             except (OSError, ValueError, AttributeError) as e:
                 log.warning("ignoring unreadable capability cache %s: %s", self.path, e)
 
@@ -378,10 +384,31 @@ class CapabilityCache:
 
     def get(self, upstream: str, model: Any) -> bool | None:
         """True: native works; False: it does not; None: not known (yet, or any more)."""
-        e = self._entries.get(self.key(upstream, model))
+        e = self._fresh(self.key(upstream, model))
+        return None if e is None else e["native"]
+
+    def _fresh(self, key: str) -> dict[str, Any] | None:
+        e = self._entries.get(key)
         if e is None or self.clock() - float(e.get("checked", 0)) > self.ttl_s:
             return None
-        return e["native"]
+        return e
+
+    @staticmethod
+    def feature_key(feature: str, upstream: str, model: Any) -> str:
+        return f"{feature}@{CapabilityCache.key(upstream, model)}"
+
+    def get_feature(self, feature: str, upstream: str, model: Any) -> tuple[bool, Any]:
+        """(known, value) of another learned property of an upstream and model, such as which
+        field caps its output."""
+        e = self._fresh(self.feature_key(feature, upstream, model))
+        return (False, None) if e is None else (True, e["value"])
+
+    def put_feature(self, feature: str, upstream: str, model: Any, value: Any, why: str) -> None:
+        k = self.feature_key(feature, upstream, model)
+        log.info("upstream %s: %s = %r (%s)", k, feature, value, why)
+        self._entries[k] = {"value": value, "checked": self.clock(), "why": why}
+        if self.path:
+            self._save()
 
     def put(self, upstream: str, model: Any, native: bool, why: str) -> None:
         k = self.key(upstream, model)
@@ -521,12 +548,57 @@ class LoadoutProxy:
                 [Upstream(sp, self.resilience, self._http, self.stats) for sp in specs], self.stats)
         return self._routers[shape]
 
-    def cap_output(self, body: dict[str, Any]) -> dict[str, Any]:
-        """Apply the default output cap when the client set none; a client's own cap stands."""
-        caps = ("max_tokens", "max_completion_tokens", "max_output_tokens")
-        if any(body.get(k) for k in caps) or not self.resilience.default_max_tokens:
-            return body
-        return {**body, "max_tokens": self.resilience.default_max_tokens}
+    def cap_fields(self, body: dict[str, Any], shape: str) -> list[str | None]:
+        """The output-cap fields to try, in order, for a request the client set no cap on (None:
+        send no cap). ``[None]`` when nothing is to be added: the client set its own cap, or the
+        default cap is off.
+
+        The field depends on the API, and for Chat Completions on the upstream: OpenAI's own
+        field is ``max_completion_tokens`` (its reasoning models reject ``max_tokens``), while
+        some compatible servers know only ``max_tokens``. So for an upstream and model not
+        known yet the proxy tries ``max_completion_tokens``, then ``max_tokens``, then no cap,
+        and remembers the first one the upstream accepts (:meth:`_capped`)."""
+        if any(body.get(k) for k in OUTPUT_CAP_FIELDS_ANY) or not self.resilience.default_max_tokens:
+            return [None]
+        known, field_ = self.capabilities.get_feature(OUTPUT_CAP, self.upstream_for(shape), body.get("model"))
+        if known:
+            return [field_]
+        fields: list[str | None] = list(OUTPUT_CAP_FIELDS[shape])
+        return fields + [None] if len(fields) > 1 else fields
+
+    def cap_output(self, body: dict[str, Any], shape: str = "anthropic") -> dict[str, Any]:
+        """``body`` with the default output cap in the first field :meth:`cap_fields` tries."""
+        field_ = self.cap_fields(body, shape)[0]
+        return body if field_ is None else {**body, field_: self.resilience.default_max_tokens}
+
+    async def _capped(self, body: dict[str, Any], shape: str,
+                      send: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]) -> dict[str, Any]:
+        """Send ``body`` with the default output cap in the field this upstream accepts. While
+        that is not known, a request the upstream refuses as invalid (400/422, before any of
+        the answer went out) is sent again with the next field, then with none; the field of
+        the first accepted try is remembered. When it is refused even with no cap, the fault is
+        the request's own and that refusal is raised."""
+        fields = self.cap_fields(body, shape)
+        probing = len(fields) > 1
+        for i, field_ in enumerate(fields):
+            try:
+                resp = await send(body if field_ is None else {**body, field_: self.resilience.default_max_tokens})
+            except UpstreamError as e:
+                refused = (e.kind == "client" and e.status in (400, 422) and not e.delivered
+                           and e.upstream in ("", self.upstream_for(shape)))
+                if not (probing and refused) or i + 1 == len(fields):
+                    raise
+                log.info("upstream %s refused the request with output cap %s (HTTP %s); trying %s",
+                         self.upstream_for(shape), field_, e.status, fields[i + 1] or "no cap")
+                continue
+            if probing:
+                if field_ is None:
+                    log.warning("upstream %s accepts no output-cap field; requests go uncapped",
+                                self.upstream_for(shape))
+                self.capabilities.put_feature(OUTPUT_CAP, self.upstream_for(shape), body.get("model"), field_,
+                                              f"accepted {field_ or 'a request with no cap'}")
+            return resp
+        raise AssertionError("unreachable")
 
     @property
     def mode(self) -> str:
@@ -659,11 +731,12 @@ class LoadoutProxy:
         self.stats["output_tokens"] += out
 
     async def _send(self, body: dict[str, Any], headers: dict[str, str], shape: str = "anthropic") -> dict[str, Any]:
-        body = self.cap_output({k: v for k, v in body.items() if k not in ("stream", "stream_options")})
-        if self.transport:
-            resp = await self.transport(json.loads(dumps(body)), headers)
-        else:
-            resp = await self.router(shape).complete(body, headers)
+        async def send(b: dict[str, Any]) -> dict[str, Any]:
+            if self.transport:
+                return await self.transport(json.loads(dumps(b)), headers)
+            return await self.router(shape).complete(b, headers)
+
+        resp = await self._capped({k: v for k, v in body.items() if k not in ("stream", "stream_options")}, shape, send)
         self._account(resp)
         return resp
 
@@ -1071,14 +1144,16 @@ class LoadoutProxy:
 
     async def _send_live(self, body: dict[str, Any], headers: dict[str, str], shape: str, relay: Relay
                          ) -> dict[str, Any]:
-        body = self.cap_output({k: v for k, v in body.items() if k not in ("stream", "stream_options")})
-        if self.transport:  # tests: a complete answer, relayed as the stream that would carry it
-            resp = await self.transport(json.loads(dumps(body)), headers)
-            await relay.begin()
-            for event, data in message_events(shape, resp):
-                await relay.event(event, data)
-        else:
-            resp = await self.router(shape).complete(body, headers, sink=relay)
+        async def send(b: dict[str, Any]) -> dict[str, Any]:
+            if self.transport:  # tests: a complete answer, relayed as the stream that would carry it
+                resp = await self.transport(json.loads(dumps(b)), headers)
+                await relay.begin()
+                for event, data in message_events(shape, resp):
+                    await relay.event(event, data)
+                return resp
+            return await self.router(shape).complete(b, headers, sink=relay)
+
+        resp = await self._capped({k: v for k, v in body.items() if k not in ("stream", "stream_options")}, shape, send)
         self._account(resp)
         return resp
 

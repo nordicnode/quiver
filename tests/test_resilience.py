@@ -405,3 +405,82 @@ async def test_upstream_keeps_tool_arguments_split_mid_character():
     up = Upstream(UpstreamSpec("https://up"), fast(), FakeHttp([(200, {}, chunks)]))
     res = await up.complete({"messages": []}, {})
     assert res["content"][0]["input"] == {"body": "na\u00efve \u2603"}
+
+
+# ---------------------------------------------------------------- output cap in the field the upstream takes (#16)
+
+def openai_sse(text="ok"):
+    chunks = [{"id": "c", "model": "m", "created": 1, "choices": [{"index": 0, "delta": {"content": text},
+                                                                    "finish_reason": None}]},
+              {"id": "c", "model": "m", "created": 1, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]
+    return [f"data: {json.dumps(c)}\n\n".encode() for c in chunks] + [b"data: [DONE]\n\n"]
+
+
+class FieldStrictHttp:
+    """An OpenAI-format upstream that rejects some request fields with a 400, the way OpenAI's
+    reasoning models reject max_tokens and strict compatible servers reject fields they don't know."""
+
+    def __init__(self, rejects=(), reject_all=False):
+        self.rejects = set(rejects)
+        self.reject_all = reject_all
+        self.calls = []
+
+    async def __call__(self, url, payload, headers, connect_s):
+        body = json.loads(payload)
+        self.calls.append(body)
+        bad = sorted(self.rejects & body.keys())
+        if bad or self.reject_all:
+            msg = (f"Unsupported parameter: '{bad[0]}'" if bad else "messages: invalid").encode()
+            err = b'{"error":{"type":"invalid_request_error","message":"' + msg + b'"}}'
+            return RawResponse(400, {"content-type": "application/json"}, _chunks([err]), _noop)
+        return RawResponse(200, {"content-type": "text/event-stream"}, _chunks(openai_sse()), _noop)
+
+
+CHAT = {"model": "reasoner", "messages": [{"role": "user", "content": "hi"}]}
+
+
+async def test_output_cap_on_chat_completions_uses_max_completion_tokens():
+    http = FieldStrictHttp(rejects={"max_tokens"})  # like OpenAI's o-series and gpt-5
+    p = LoadoutProxy(openai_upstream="https://api.example/v1", http=http,
+                     resilience=fast(default_max_tokens=4096))
+    out = await p.chat_completions(dict(CHAT))
+    assert out["choices"][0]["message"]["content"] == "ok"
+    assert len(http.calls) == 1 and http.calls[0]["max_completion_tokens"] == 4096
+    assert "max_tokens" not in http.calls[0]
+
+
+async def test_output_cap_falls_back_to_the_field_a_compatible_server_knows_and_remembers_it(tmp_path):
+    from quiver.proxy import CapabilityCache
+
+    http = FieldStrictHttp(rejects={"max_completion_tokens"})
+    cache = tmp_path / "caps.json"
+    p = LoadoutProxy(openai_upstream="https://compat.example/v1", http=http,
+                     resilience=fast(default_max_tokens=4096), capabilities=CapabilityCache(cache))
+    assert (await p.chat_completions(dict(CHAT)))["choices"][0]["message"]["content"] == "ok"
+    assert [("max_completion_tokens" in c, c.get("max_tokens")) for c in http.calls] == [(True, None), (False, 4096)]
+    # Learned, and kept across a restart: the next request goes straight to max_tokens.
+    again = LoadoutProxy(openai_upstream="https://compat.example/v1", http=http,
+                         resilience=fast(default_max_tokens=4096), capabilities=CapabilityCache(cache))
+    lines = [c async for c in again.stream_chat_completions({**CHAT, "stream": True})]
+    assert any('"ok"' in x for x in lines) and len(http.calls) == 3 and http.calls[2]["max_tokens"] == 4096
+
+
+async def test_a_request_refused_whatever_the_cap_field_raises_and_teaches_nothing():
+    http = FieldStrictHttp(reject_all=True)
+    p = LoadoutProxy(openai_upstream="https://api.example/v1", http=http, resilience=fast())
+    with pytest.raises(UpstreamError) as e:
+        await p.chat_completions(dict(CHAT))
+    assert e.value.status == 400 and "messages: invalid" in e.value.message
+    assert len(http.calls) == 3 and "max_tokens" not in http.calls[2] and "max_completion_tokens" not in http.calls[2]
+    assert p.capabilities.get_feature("output_cap_field", "https://api.example/v1", "reasoner") == (False, None)
+    # The client's own cap is never second-guessed: one try, as sent.
+    with pytest.raises(UpstreamError):
+        await p.chat_completions({**CHAT, "max_tokens": 10})
+    assert len(http.calls) == 4 and http.calls[3]["max_tokens"] == 10
+
+
+async def test_anthropic_output_cap_stays_max_tokens():
+    http = FakeHttp([(200, {}, anthropic_stream(["ok"]))])
+    p = LoadoutProxy(upstream="https://up.example", http=http, resilience=fast(default_max_tokens=4096))
+    await p.messages({"model": "m", "messages": [{"role": "user", "content": "hi"}]})
+    assert http.calls[0][1]["max_tokens"] == 4096 and "max_completion_tokens" not in http.calls[0][1]
