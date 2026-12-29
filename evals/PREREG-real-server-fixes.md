@@ -201,3 +201,23 @@ must be concentrated in a server beyond chance). It removes chance words on smal
 (the real servers' filesystem vocabulary loses "handle", "one", "clearly"...) but was mixed on dev
 (ultratool −2.5/+2 with learned grounding; tmdb −1.9 and demo tuned −1/−3 tasks with the
 patterns), so it was never run blind.
+
+## Item 2 status (2026-12-29, end of session): not shipped, nothing run blind
+
+- **Co-need model trained** (`scripts/train_substitutes.py`, table `src/quiver/data/coneed.json`,
+  3,000 ToolRet-Training multi-tool requests, 68,157 candidate pairs, base co-need 0.084). Finding:
+  co-need *rises* with text similarity (lift 0.67 below cosine 0.2 → 2.68 above 0.54): in public
+  multi-tool requests similar tools are mostly complements (same API family), so text similarity
+  cannot identify substitutes. Caveat: ToolBench requests are generated from tools of one API,
+  which builds this correlation in.
+- **Re-order by learned discount** (`QUIVER_SUBSTITUTES=1`, default off), dev only, C@5/C@10:
+  tmdb 35.2/57.4 (main 46.3/57.4), spotify 30.0/57.5, taskbench 75.0/95.0 (82.5/95.0), ultratool
+  29.0/48.5 (26.0/46.0), apigen 74.0/79.5 (75.0/81.5); demo heldout 75/90/100, tuned 68/88/96.
+  Net loss on ToolRet dev → rejected on dev, never run blind.
+- **Calibrated fusion** (second tester report §4.2: fixed-weight rank bonuses override much
+  stronger lexical matches; app affinity weighted like the base ranking): planner refactored into
+  `_candidates` / `features` / `_search` with `QUIVER_FUSION=learned` reading
+  `quiver/data/fusion.json` — **WIP: the weights are not trained yet and the file does not exist**;
+  the default (`rrf`) is unchanged and measured identical.
+- Not started: smaller per-server cap for named servers; the second tester's 18 spot-check tasks
+  as a regression set; need-splitting variant B.

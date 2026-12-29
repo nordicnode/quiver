@@ -15,6 +15,7 @@ Every pick carries its reasons, so ``explain=True`` shows why a tool is in the l
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -197,6 +198,9 @@ class Planner:
         # sets but lost the demo blind sets, so by the pre-registered rule it stays opt-in
         # (evals/PREREG-real-server-fixes.md).
         self.grounding = os.environ.get("QUIVER_GROUNDING", "regex")
+        # How a search's evidence is combined: "rrf" (fixed-weight rank fusion) or "learned"
+        # (a logistic combination fitted on dev sets, quiver/data/fusion.json).
+        self.fusion = os.environ.get("QUIVER_FUSION", "rrf")
         self.use_fallback = os.environ.get("QUIVER_FALLBACK", "1") not in ("0", "", "off", "false")
         self._prior = None
 
@@ -260,11 +264,16 @@ class Planner:
         g = grounder_for(self.catalog, observed, getattr(self.usage, "shape_version", 0))
         return Literals(g, text, g.ground(text), len(self.catalog.servers()))
 
-    def _search(self, text: str, task_affinity: dict[str, int], entities: Literals,
-                limit: int = 15) -> list[tuple[str, float]]:
+    FEATURES = ("rank", "lexical", "app", "task_app", "literal", "literal_rank")
+
+    def _candidates(self, text: str, task_affinity: dict[str, int], entities: Literals):
+        """Every candidate of one search with the evidence for it, before fusion:
+        base ranking (rank and, for keyword retrieval, the score relative to the best), the app
+        the request names (by words or by a value only that app takes), the app the rest of the
+        task names, and whether the tool takes a value in the request."""
         base = self.retriever.search(text, 30)
         if not self.use_signals or not base:
-            return base[:15]
+            return base, None
         aff = self.vocab().affinity(text) or {}
         if entities and (not aff or self.grounding == "learned"):
             # A literal that only one app takes ("#design" -> a Slack channel, "PAY-12" ->
@@ -273,6 +282,9 @@ class Planner:
             for s, n in entities.apps().items():
                 aff[s] = aff.get(s, 0) + n
         paths: list[tuple[float, list[str]]] = [(1.0, [k for k, _ in base])]
+        app_list: list[str] = []
+        task_list: list[str] = []
+        weak = False
         if aff:
             # The request names an app: that app's tools first, in retrieval order, then the rest.
             pref = [k for k, _ in base if (r := self.catalog.get(k)) and r.server in aff]
@@ -280,21 +292,64 @@ class Planner:
             seen = set(pref)
             extra = [q for q, _ in self.retriever.bm25.search(text, 60) if q not in seen
                      and (r := self.catalog.get(q)) and r.server in aff]
-            paths.append((1.0, pref + extra[:5]))
+            app_list = pref + extra[:5]
+            paths.append((1.0, app_list))
         elif task_affinity:
-            pref = [k for k, _ in base if (r := self.catalog.get(k)) and r.server in task_affinity]
+            task_list = [k for k, _ in base if (r := self.catalog.get(k)) and r.server in task_affinity]
             weak = any(v < 0 for v in task_affinity.values())
-            paths.append((0.25 if weak else 0.5, pref))
+            paths.append((0.25 if weak else 0.5, task_list))
+        fit: list[str] = []
         if entities:
             fit = entities.fit([k for k, _ in base])
             if fit:
                 paths.append((0.5, fit))
+        info = {"paths": paths, "base": base, "app": app_list, "task": task_list, "fit": fit}
+        return base, info
+
+    def features(self, text: str, info: dict) -> dict[str, list[float]]:
+        base = info["base"]
+        lex = dict(self.retriever.bm25.search(text, 60))
+        top = max(lex.values()) if lex else 1.0
+        rank = {k: i for i, (k, _) in enumerate(base, 1)}
+        app, task, fit = set(info["app"]), set(info["task"]), {k: i for i, k in enumerate(info["fit"], 1)}
+        keys = list(dict.fromkeys([k for k, _ in base] + info["app"] + info["fit"]))
+        out = {}
+        for k in keys:
+            r = rank.get(k)
+            out[k] = [20.0 / (20 + r) if r else 0.0, lex.get(k, 0.0) / top if top else 0.0,
+                      1.0 if k in app else 0.0, 1.0 if k in task else 0.0, 1.0 if k in fit else 0.0,
+                      20.0 / (20 + fit[k]) if k in fit else 0.0]
+        return out
+
+    def _search(self, text: str, task_affinity: dict[str, int], entities: Literals,
+                limit: int = 15) -> list[tuple[str, float]]:
+        base, info = self._candidates(text, task_affinity, entities)
+        if info is None:
+            return base[:15]
+        if self.fusion == "learned":
+            # A calibrated combination (scripts/train_fusion.py, fitted on dev sets): each kind of
+            # evidence counts by a learned weight, and the lexical score's magnitude counts, so a
+            # bonus channel cannot overturn a much stronger match.
+            w = self.fusion_weights()
+            scored = []
+            for k, f in self.features(text, info).items():
+                z = w["bias"] + sum(w[n] * x for n, x in zip(self.FEATURES, f, strict=True))
+                scored.append((k, 1.0 / (1.0 + math.exp(-z))))
+            return sorted(scored, key=lambda x: (-x[1], x[0]))[:limit]
         k_rrf = 20
         fused: dict[str, float] = {}
-        for w, ranking in paths:
+        for w, ranking in info["paths"]:
             for rank, key in enumerate(ranking, 1):
                 fused[key] = fused.get(key, 0.0) + w / (k_rrf + rank)
         return sorted(fused.items(), key=lambda x: (-x[1], x[0]))[:limit]
+
+    def fusion_weights(self) -> dict[str, float]:
+        if getattr(self, "_fusion_w", None) is None:
+            import json
+            from pathlib import Path
+
+            self._fusion_w = json.loads((Path(__file__).parent / "data" / "fusion.json").read_text())["weights"]
+        return self._fusion_w
 
     def plan(self, task: str, max_tools: int = 8, exclude: set[str] | None = None) -> list[Pick]:
         lane = self._active_lane()
@@ -425,6 +480,14 @@ class Planner:
             lists.append((label, results))
         if multi and not self.whole_first:
             lists.append(("matches the whole task", whole))
+        if os.environ.get("QUIVER_SUBSTITUTES") == "1":
+            # Learned co-need (quiver.substitutes): candidates that are rarely needed together
+            # with a tool ranked above them wait behind ones that are.
+            from quiver.substitutes import Substitutes
+
+            if getattr(self, "_subs", None) is None or self._subs.version != self.catalog.version:
+                self._subs = Substitutes(self.catalog)
+            lists = [(label, self._subs.reorder(res, [])) for label, res in lists]
 
         # 1. Learned from this user's history goes first: it is the strongest signal we have.
         if self.usage and learned:
