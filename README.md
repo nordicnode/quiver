@@ -7,6 +7,8 @@
 
 <p align="center">Give your AI agent the tools a task needs, not every tool you have.</p>
 
+<p align="center"><a href="https://github.com/nordicnode/quiver/actions/workflows/ci.yml"><img src="https://github.com/nordicnode/quiver/actions/workflows/ci.yml/badge.svg" alt="CI"></a></p>
+
 Quiver sits between an AI agent and your MCP tool servers. Every tool you connect adds its
 description to the model's prompt, so a large setup makes each request bigger, costs more,
 and gives the model more chances to pick the wrong tool. Quiver works out which few tools the
@@ -193,8 +195,8 @@ setting, environment variable and proxy flag is listed in
 - The benchmarks use fake tool servers and a few dozen tasks. It has not yet been measured on
   a large set of real servers.
 - Splitting a request into steps is tuned for English.
-- The proxy waits for the model's full answer before passing it on, so your app gets the reply
-  all at once rather than word by word.
+- When your app streams, the proxy passes text on word by word, but holds each tool call
+  until it is complete, and the reply pauses while the proxy runs a tool search.
 - The proxy only manages the tools your app sends, and only steps in when a request has 12 or
   more tools.
 - Fallback providers must use the same format (Anthropic or OpenAI) as the request.

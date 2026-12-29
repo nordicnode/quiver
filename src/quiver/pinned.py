@@ -115,6 +115,10 @@ class Shape:
     def calls(self, msg: dict[str, Any]) -> list[Call]:
         raise NotImplementedError
 
+    def call_of(self, raw: dict[str, Any]) -> Call:
+        """One raw tool call (an Anthropic ``tool_use`` block or an OpenAI ``tool_calls`` entry)."""
+        raise NotImplementedError
+
     def map_calls(self, msg: dict[str, Any], fn) -> dict[str, Any]:
         """``msg`` with each tool call replaced by ``fn(call)`` (a raw call, or None to drop it),
         in place; everything else in the message is kept."""
@@ -171,6 +175,9 @@ class AnthropicShape(Shape):
             return []
         return [Call(b.get("id", ""), b.get("name", ""), b.get("input") if isinstance(b.get("input"), dict) else None, b)
                 for b in c if isinstance(b, dict) and b.get("type") == "tool_use"]
+
+    def call_of(self, raw):
+        return self.calls({"content": [raw]})[0]
 
     def map_calls(self, msg, fn):
         if not isinstance(msg.get("content"), list):
@@ -262,6 +269,9 @@ class OpenAIShape(Shape):
                 args = {}
             out.append(Call(tc.get("id", ""), f.get("name", ""), args if isinstance(args, dict) else None, tc))
         return out
+
+    def call_of(self, raw):
+        return self.calls({"tool_calls": [raw]})[0]
 
     def map_calls(self, msg, fn):
         out = {k: v for k, v in msg.items() if k != "tool_calls"}

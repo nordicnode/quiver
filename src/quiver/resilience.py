@@ -10,7 +10,8 @@ One :class:`Upstream` per provider endpoint holds the pieces that belong to that
   rate-limit headers show quota left, or when its error says the limit is on concurrent
   requests; otherwise it is a *rate* limit (long wait, or until the reset header says). 5xx,
   408, timeouts and dropped connections are retried; other 4xx are not. Nothing is retried
-  once part of the answer has been handed on (``on_delta``): the client would get it twice.
+  once part of the answer has been handed on (``on_delta``, or a ``sink`` that relays the
+  stream to the client live, see :class:`quiver.streaming.Relay`): the client would get it twice.
 * **A concurrency limiter** (``max_concurrency``): requests queue in the proxy instead of
   tripping the provider's limit.
 * **A circuit breaker**: after ``breaker_threshold`` failed attempts in a row the endpoint is
@@ -19,7 +20,8 @@ One :class:`Upstream` per provider endpoint holds the pieces that belong to that
   message (``quiver.streaming``) and watched by the loop detector
   (``quiver.repetition``); a degenerate answer is cut off at once, returned up to where the
   loop began, and marked ``stop_reason: max_tokens`` / ``finish_reason: length`` with a
-  ``quiver`` field saying why.
+  ``quiver`` field saying why. (When the answer is being relayed live, the client already has
+  the text up to the cut; the proxy closes its stream with the same stop reason and note.)
 
 :class:`UpstreamRouter` tries the primary endpoint, then the configured fallbacks, skipping
 any whose breaker is open.
@@ -39,7 +41,7 @@ from datetime import datetime
 from typing import Any
 
 from quiver.repetition import RepetitionConfig, RepetitionDetector, trim_loop
-from quiver.streaming import SSEParser, StreamError, accumulator
+from quiver.streaming import SSEParser, StreamError, accumulator, message_events
 
 log = logging.getLogger(__name__)
 
@@ -352,7 +354,11 @@ class Upstream:
         return min(cap, base * 2 ** attempt) * (0.5 + self.rng.random() / 2)  # "equal jitter"
 
     async def complete(self, body: dict[str, Any], client_headers: dict[str, str],
-                       on_delta: Callable[[str], Any] | None = None) -> dict[str, Any]:
+                       on_delta: Callable[[str], Any] | None = None, sink: Any = None) -> dict[str, Any]:
+        """The upstream's whole answer. ``on_delta`` gets each piece of generated text as it
+        arrives; ``sink`` (a :class:`quiver.streaming.Relay`) gets ``begin()`` at the start of
+        every attempt and every stream event, and reports through ``sink.delivered`` whether it
+        passed anything on, after which the attempt is not retried."""
         body = dict(body)
         if self.spec.model:
             body["model"] = self.spec.model
@@ -366,7 +372,7 @@ class Upstream:
             if attempt and not self.breaker.allow():
                 break
             try:
-                result = await self._limited(payload, headers, on_delta)
+                result = await self._limited(payload, headers, on_delta, sink)
                 self.breaker.success()
                 return result
             except UpstreamError as e:
@@ -389,10 +395,10 @@ class Upstream:
         raise last or UpstreamError("circuit_open", "circuit open", 503, upstream=self.name,
                                     retry_after=self.breaker.remaining())
 
-    async def _limited(self, payload, headers, on_delta) -> dict[str, Any]:
+    async def _limited(self, payload, headers, on_delta, sink) -> dict[str, Any]:
         sem = self._semaphore()
         if sem is None:
-            return await self._attempt(payload, headers, on_delta)
+            return await self._attempt(payload, headers, on_delta, sink)
         if sem.locked():
             _bump(self.stats, "queued")
         self.waiting += 1
@@ -402,12 +408,12 @@ class Upstream:
             self.waiting -= 1
         try:
             self.in_flight += 1
-            return await self._attempt(payload, headers, on_delta)
+            return await self._attempt(payload, headers, on_delta, sink)
         finally:
             self.in_flight -= 1
             sem.release()
 
-    async def _attempt(self, payload: bytes, headers: dict[str, str], on_delta) -> dict[str, Any]:
+    async def _attempt(self, payload: bytes, headers: dict[str, str], on_delta, sink=None) -> dict[str, Any]:
         cfg = self.cfg
         delivered = False
         try:
@@ -423,7 +429,14 @@ class Upstream:
                     if raw.status >= 400:
                         raise classify(raw.status, raw.headers, await _read_body(raw), self.name)
                     if "text/event-stream" not in raw.headers.get("content-type", "text/event-stream"):
-                        return json.loads(await _read_body(raw, as_text=True))  # upstream ignored stream
+                        result = json.loads(await _read_body(raw, as_text=True))  # upstream ignored stream
+                        if sink is not None:
+                            await sink.begin()
+                            for event, data in message_events(self.spec.shape, result):
+                                await sink.event(event, data)
+                        return result
+                    if sink is not None:
+                        await sink.begin()
                     acc = accumulator(self.spec.shape)
                     parser = SSEParser()
                     detector = RepetitionDetector(cfg.repetition)
@@ -447,6 +460,9 @@ class Upstream:
                             except StreamError as e:
                                 kind = "server" if e.kind in SERVER_STREAM_ERRORS else "client"
                                 raise UpstreamError(kind, f"{e.kind}: {e.message}") from e
+                            if sink is not None:
+                                await sink.event(event, data)
+                                delivered = delivered or sink.delivered
                             if not text:
                                 continue
                             if on_delta is not None:
@@ -527,7 +543,7 @@ class UpstreamRouter:
         self.stats = stats if stats is not None else {}
 
     async def complete(self, body: dict[str, Any], client_headers: dict[str, str],
-                       on_delta: Callable[[str], Any] | None = None) -> dict[str, Any]:
+                       on_delta: Callable[[str], Any] | None = None, sink: Any = None) -> dict[str, Any]:
         last: UpstreamError | None = None
         for i, up in enumerate(self.upstreams):
             if not up.breaker.allow():
@@ -536,7 +552,7 @@ class UpstreamRouter:
                 _bump(self.stats, "fallbacks")
                 log.info("falling back to %s", up.name)
             try:
-                return await up.complete(body, client_headers, on_delta)
+                return await up.complete(body, client_headers, on_delta, sink)
             except UpstreamError as e:
                 if not e.failover:
                     raise
