@@ -61,3 +61,15 @@ number is reported against main, win or lose.
 *unseen* split, the six no-log ToolRet sets and the demo blind sets each drop by no more than
 1 point at @5 and at @10 (demo sets: at k=5 and k=8). Otherwise it ships default off behind
 `QUIVER_USAGE_LANE=1`.
+
+## Amendment 1 (2026-12-29 13:05 PT, before any CV or test run; main's plans were still being cached)
+
+Following a literature note (Next Basket Reality Check, TOIS 2023; TIFU-KNN, SIGIR 2020), two
+more candidates join the **CV inside the logs** (same folds, same score); nothing else changes:
+- feature `vote`: similarity-weighted vote share, Σ sim over neighbours that used the tool ÷
+  Σ sim over all neighbours (TIFU-KNN-style kNN vote), calibrated the same way;
+- fusion `slots-s`, s ∈ {1, 2}: the repeat/explore framing with reserved slots, i.e. the lane's
+  top-s tools (by calibrated p, whenever any past request resembles the new one) take the first
+  s slots and main fills the rest, versus the default probability-ranking fusion `prp`.
+The variant with the best CV complete@5 + complete@10 is frozen and run once on the test slice;
+the other fusion's test numbers are reported too, as a comparison only.
