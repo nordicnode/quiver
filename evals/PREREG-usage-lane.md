@@ -114,3 +114,10 @@ with the ToolBench log, whose tools are not in those catalogs, or left empty). �
 Caveats: the "unchanged" sets test only that the lane stays silent when no logged tool exists
 in the catalog; the real test of harm is the ToolBench unseen split. Logs here are clean
 labels; real usage logs also record the agent's mistakes.
+
+**End-to-end check through the production path** (`scripts/toolret_eval.py --tasks toolbench
+--limit 400 --offset 0 --dense none --usage-log 400:700`: log seeded into a real `UsageStore`,
+lane fitted by `Planner` itself, main precision from its default 400 most recent logs):
+all 41.0 / 55.5, seen 55.1 / 73.2, unseen 33.6 / 46.2 (−0.4 / −0.4 vs main) — consistent with
+the cached run. Query cost in this 13.8k-tool catalog: 252 → 486 ms/request including the
+one-time calibration (400 main plans per budget). Raw: `evals/usage-lane/toolret_eval_toolbench_e2e.txt`.
