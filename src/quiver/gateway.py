@@ -71,7 +71,7 @@ class Gateway:
         embedder = make_embedder(s.dense_backend, s.dense_model, str(s.data_dir / "models"))
         dense = DenseIndex(embedder, s.data_dir / "vectors.json") if embedder else None
         self.retriever = HybridRetriever(dense)
-        self.usage = usage or UsageStore(s.data_dir / "usage.sqlite")
+        self.usage = usage or UsageStore(s.data_dir / "usage.sqlite", project=s.project)
         self.planner = Planner(self.catalog, self.retriever, self.usage)
         self.reducer = Reducer(ResultStore(s.data_dir / "results"), ReducePolicy(budget_chars=s.result_budget_chars))
         for tool, p in (s.policies or {}).items():
@@ -97,6 +97,10 @@ class Gateway:
             rec = self.catalog.resolve(p)
             if rec and rec.qualified not in self.loadout:
                 self.loadout.append(rec.qualified)
+        if self.config.settings.expose == "loadout" and self.config.settings.warm_start:
+            for q in self.usage.favourites(self.config.settings.warm_start):
+                if q in self.catalog and q not in self.loadout:
+                    self.loadout.append(q)
         return self
 
     async def __aexit__(self, *exc: Any) -> None:

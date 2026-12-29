@@ -24,7 +24,8 @@ from quiver.text import tokenize
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS calls (
   id INTEGER PRIMARY KEY, ts REAL NOT NULL, session TEXT NOT NULL, tool TEXT NOT NULL,
-  ok INTEGER NOT NULL, result_bytes INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0
+  ok INTEGER NOT NULL, result_bytes INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0,
+  project TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS calls_session ON calls(session, id);
 CREATE TABLE IF NOT EXISTS queries (
@@ -38,11 +39,18 @@ CREATE TABLE IF NOT EXISTS learned (
 
 
 class UsageStore:
-    def __init__(self, path: Path | str = ":memory:") -> None:
+    """``project`` scopes the memory: each project (a repo, a game, a store) learns its own habits.
+    Reads prefer the current project's history and fall back to everything when it is thin."""
+
+    def __init__(self, path: Path | str = ":memory:", project: str = "") -> None:
+        self.project = project
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(str(path), check_same_thread=False)
         self._db.executescript(SCHEMA)
+        cols = {r[1] for r in self._db.execute("PRAGMA table_info(calls)")}
+        if "project" not in cols:  # upgrade a v0.1 database
+            self._db.execute("ALTER TABLE calls ADD COLUMN project TEXT NOT NULL DEFAULT ''")
         self._lock = threading.Lock()
 
     # ---------- writes ----------
@@ -56,8 +64,8 @@ class UsageStore:
     def record_call(self, session: str, tool: str, ok: bool, result_bytes: int = 0, ms: int = 0) -> None:
         with self._lock:
             self._db.execute(
-                "INSERT INTO calls(ts, session, tool, ok, result_bytes, ms) VALUES (?,?,?,?,?,?)",
-                (time.time(), session, tool, int(ok), result_bytes, ms),
+                "INSERT INTO calls(ts, session, tool, ok, result_bytes, ms, project) VALUES (?,?,?,?,?,?,?)",
+                (time.time(), session, tool, int(ok), result_bytes, ms, self.project),
             )
             if ok:
                 # Credit the most recent request in this session (within 30 minutes) with this tool.
@@ -75,11 +83,19 @@ class UsageStore:
 
     # ---------- reads ----------
     def _sessions(self, limit: int = 500) -> list[list[str]]:
-        rows = self._db.execute(
-            "SELECT session, tool FROM calls WHERE ok=1 AND session IN "
-            "(SELECT session FROM calls GROUP BY session ORDER BY MAX(id) DESC LIMIT ?) ORDER BY id",
-            (limit,),
-        ).fetchall()
+        rows: list = []
+        if self.project:
+            rows = self._db.execute(
+                "SELECT session, tool FROM calls WHERE ok=1 AND project=? AND session IN "
+                "(SELECT session FROM calls WHERE project=? GROUP BY session ORDER BY MAX(id) DESC LIMIT ?) ORDER BY id",
+                (self.project, self.project, limit),
+            ).fetchall()
+        if len({r[0] for r in rows}) < 3:  # thin project history: use everything
+            rows = self._db.execute(
+                "SELECT session, tool FROM calls WHERE ok=1 AND session IN "
+                "(SELECT session FROM calls GROUP BY session ORDER BY MAX(id) DESC LIMIT ?) ORDER BY id",
+                (limit,),
+            ).fetchall()
         seqs: dict[str, list[str]] = {}
         for s, t in rows:
             seqs.setdefault(s, []).append(t)
@@ -147,6 +163,15 @@ class UsageStore:
                 keep.append((g, c))
         keep.sort(key=lambda x: (-len(x[0]) * x[1], x[0]))
         return keep
+
+    def favourites(self, limit: int = 5, min_calls: int = 3) -> list[str]:
+        """This project's most-used tools (for warm-starting a session's loadout)."""
+        rows = self._db.execute(
+            "SELECT tool, COUNT(*) n FROM calls WHERE ok=1 AND project=? GROUP BY tool HAVING n>=? "
+            "ORDER BY n DESC LIMIT ?",
+            (self.project, min_calls, limit),
+        ).fetchall()
+        return [t for t, _ in rows]
 
     def stats(self) -> dict:
         rows = self._db.execute(

@@ -140,3 +140,19 @@ def test_security_screen():
     levels = {f.level for f in screen(bad)}
     assert "high" in levels
     assert screen(ToolRecord("ok", "add", "Adds two numbers.")) == []
+
+
+def test_project_scoped_usage(tmp_path):
+    db = tmp_path / "u.sqlite"
+    game = UsageStore(db, project="game")
+    for i in range(4):
+        game.record_call(f"g{i}", "filesystem__read_file", True)
+        game.record_call(f"g{i}", "shell__run_command", True)
+    store = UsageStore(db, project="store")
+    for i in range(4):
+        store.record_call(f"s{i}", "postgres__query", True)
+        store.record_call(f"s{i}", "slack__slack_post_message", True)
+    assert UsageStore(db, project="game").favourites(2) == ["filesystem__read_file", "shell__run_command"] or \
+        set(UsageStore(db, project="game").favourites(2)) == {"filesystem__read_file", "shell__run_command"}
+    assert dict(UsageStore(db, project="store").next_steps("postgres__query"))["slack__slack_post_message"] == 1.0
+    assert UsageStore(db, project="store").next_steps("filesystem__read_file") == []

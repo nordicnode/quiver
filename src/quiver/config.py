@@ -81,6 +81,9 @@ class Settings:
     policies: dict[str, dict[str, Any]] = field(default_factory=dict)
     data_dir: Path = field(default_factory=lambda: Path(os.environ.get("QUIVER_HOME", "~/.quiver")).expanduser())
     call_timeout_s: float = 120.0
+    # Which project's habits to learn and use. Default: $QUIVER_PROJECT, else the folder name.
+    project: str = field(default_factory=lambda: os.environ.get("QUIVER_PROJECT") or Path.cwd().name)
+    warm_start: int = 5  # preload this many of the project's favourite tools at startup
 
 
 @dataclass
@@ -124,7 +127,10 @@ def load_config(path: str | Path | None) -> Config:
         result_budget_chars=int(s.get("result_budget_chars", 12_000)),
         policies=s.get("policies") or {},
         call_timeout_s=float(s.get("call_timeout_s", 120)),
+        warm_start=int(s.get("warm_start", 5)),
     )
+    if s.get("project"):
+        settings.project = str(s["project"])
     if s.get("data_dir"):
         settings.data_dir = Path(s["data_dir"]).expanduser()
     if settings.expose not in ("loadout", "meta", "all"):
