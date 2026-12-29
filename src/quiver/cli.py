@@ -62,7 +62,16 @@ def cmd_search(args) -> None:
     from quiver.gateway import Gateway
 
     async def go():
-        async with Gateway(_config(args)) as gw:
+        from quiver.snapshot import SnapshotPool
+
+        cfg = _config(args)
+        # The tool lists come from the on-disk snapshot a running gateway (or the last search)
+        # wrote; only servers that are missing, stale or changed are started (see quiver.snapshot).
+        pool = SnapshotPool(cfg, max_age_s=args.max_age, refresh=args.refresh)
+        async with Gateway(cfg, pool=pool) as gw:
+            if pool.connected and not args.json:
+                rest = "" if len(pool.connected) == len(pool.upstreams) else "; the rest from the catalog snapshot"
+                print(f"(connected to {', '.join(pool.connected)} to read their tools{rest})", file=sys.stderr)
             out = await gw.find(args.task, max_tools=args.k, load=False, explain=True, session="cli")
             if args.json:
                 print(json.dumps(out, indent=1))
@@ -265,6 +274,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("task")
     p.add_argument("-k", type=int, default=None, help="tools to pick (default: settings.max_tools)")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--refresh", action="store_true", help="reconnect to every server instead of using the snapshot")
+    p.add_argument("--max-age", type=float, default=600.0, metavar="SECONDS",
+                   help="use a server's snapshotted tool list if it is younger than this (default 600)")
     p.set_defaults(fn=cmd_search)
 
     p = sub.add_parser("status", help="check upstream servers, safety findings and shortcuts")

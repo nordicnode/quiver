@@ -67,7 +67,7 @@ class CallOutcome:
 
 
 class Gateway:
-    def __init__(self, config: Config, usage: UsageStore | None = None) -> None:
+    def __init__(self, config: Config, usage: UsageStore | None = None, pool=None) -> None:
         self.config = config
         s = config.settings
         self.catalog = Catalog()
@@ -83,7 +83,10 @@ class Gateway:
                 fields=p.get("fields"),
                 max_items=p.get("max_items"),
             )
-        self.pool = UpstreamPool(config.servers, s.call_timeout_s, heartbeat_s=s.heartbeat_s)
+        # ``pool`` replaces the live connections (quiver.snapshot.SnapshotPool for one-shot CLI
+        # searches); a live pool also keeps the on-disk catalog snapshot current.
+        self.live = pool is None
+        self.pool = pool or UpstreamPool(config.servers, s.call_timeout_s, heartbeat_s=s.heartbeat_s)
         self.pool.on_change = self._upstream_changed
         # Bumped whenever the catalog is rebuilt after startup (a server changed its tools,
         # went down or came back), so the MCP layer can tell clients their tool list changed.
@@ -109,6 +112,10 @@ class Gateway:
     async def __aenter__(self) -> Self:
         await self.pool.__aenter__()
         self.rebuild()
+        self._write_snapshot()
+        if hasattr(self.pool, "restamp"):
+            # First-use approvals were just recorded from these very definitions.
+            self.pool.restamp()
         for p in self.config.settings.pinned:
             rec = self.catalog.resolve(p)
             if rec and rec.qualified not in self.loadout:
@@ -185,9 +192,16 @@ class Gateway:
         definition is held (rug pull); a server that is down has no tools until it is back.
         The loadout keeps its order, and names that are gone simply aren't listed for now."""
         self.rebuild()
+        self._write_snapshot()
         self._memo.clear()  # remembered results may no longer hold
         self.generation += 1
         log.info("catalog rebuilt after a change on %s: %d tools, %d held", up.name, len(self.catalog), len(self.held))
+
+    def _write_snapshot(self) -> None:
+        if self.live and self.config.servers:
+            from quiver.snapshot import write_snapshot
+
+            write_snapshot(self.config, self.pool)
 
     def approve(self, names: list[str] | None = None) -> list[str]:
         """Approve the current definition of held tools (all of them when ``names`` is None)
@@ -204,6 +218,7 @@ class Gateway:
         if done:
             self.approvals.save()
             self.rebuild()
+            self._write_snapshot()
         return done
 
     # ---------- discovery ----------
