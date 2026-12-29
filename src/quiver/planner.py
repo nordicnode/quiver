@@ -24,6 +24,7 @@ from quiver.retrieval.hybrid import HybridRetriever
 from quiver.signals import AppVocabulary, affordance, extract_entities, producers_for, required_ids, supplied
 from quiver.text import tokenize
 from quiver.usage import UsageStore
+from quiver.usage_lane import UsageLane
 
 _SPLIT = re.compile(
     r"(?:[.;!?]+(?=\s|$)|\n+|\bthen\b|\bafter that\b|\bafterwards\b|\bfinally\b|\balso\b|,\s*and\b|\band then\b|,)",
@@ -110,6 +111,11 @@ class Planner:
         self.catalog = catalog
         self.retriever = retriever
         self.usage = usage
+        # The usage lane (quiver.usage_lane): past requests as a calibrated channel of their own.
+        # ``lane`` can be set directly (evaluation); otherwise it is fitted from ``usage``.
+        self.use_lane = os.environ.get("QUIVER_USAGE_LANE", "0") not in ("0", "", "off", "false")
+        self.lane: UsageLane | None = None
+        self._lane_state: tuple | None = None
 
     def actions(self) -> set[str]:
         """Words that ask for something, learned from the catalog: the first word of every
@@ -204,6 +210,51 @@ class Planner:
         return sorted(fused.items(), key=lambda x: (-x[1], x[0]))[:limit]
 
     def plan(self, task: str, max_tools: int = 8, exclude: set[str] | None = None) -> list[Pick]:
+        lane = self._active_lane()
+        picks = self._plan_main(task, max_tools, exclude, learned=lane is None)
+        if lane is None:
+            return picks
+        return self._fuse_lane(lane, task, picks, max_tools, exclude or set())
+
+    # ---------- the usage lane ----------
+    def _active_lane(self) -> UsageLane | None:
+        if self.lane is not None:
+            return self.lane if self.lane.active else None
+        if not (self.use_lane and self.usage):
+            return None
+        size = self.usage.log_size()
+        cat_key = (id(self.catalog), len(self.catalog))
+        st = self._lane_state
+        # Refit when the log has grown by 10% (at least 5 requests) or the catalog changed.
+        if st is None or st[1] != cat_key or size >= max(st[0] + 5, st[0] * 1.1):
+            lane = UsageLane().fit(self.usage.logged_requests())
+            self._lane_state = (size, cat_key, lane)
+        lane = self._lane_state[2]
+        return lane if lane.active else None
+
+    def _fuse_lane(self, lane: UsageLane, task: str, picks: list[Pick], max_tools: int,
+                   exclude: set[str]) -> list[Pick]:
+        def allowed(t: str) -> bool:
+            return t in self.catalog and t not in exclude
+
+        evidence = {t: p for t, p in lane.evidence(task).items() if allowed(t)}
+        if not evidence:
+            return picks
+        if not lane.has_main_precision(max_tools):
+            lane.fit_main_precision(
+                max_tools, lambda q, k: [p.tool for p in self._plan_main(q, k, None, learned=False)],
+                allowed=lambda t: t in self.catalog)
+        by_tool = {p.tool: p for p in picks}
+        out: list[Pick] = []
+        for tool, fused, p in lane.fuse([p.tool for p in picks], evidence, max_tools, allowed):
+            pick = by_tool.get(tool) or Pick(tool, fused, [])
+            if p > 0:
+                pick.reasons.append(f"used for similar past requests (p={p:.2f})")
+            out.append(pick)
+        return out
+
+    def _plan_main(self, task: str, max_tools: int = 8, exclude: set[str] | None = None,
+                   learned: bool = True) -> list[Pick]:
         exclude = exclude or set()
         intents = decompose(task, actions=self.actions() if (self.use_signals and self.merge_steps) else None)
         entities = extract_entities(task) if self.use_signals else {}
@@ -274,7 +325,7 @@ class Planner:
             lists.append(("matches the whole task", whole))
 
         # 1. Learned from this user's history goes first: it is the strongest signal we have.
-        if self.usage:
+        if self.usage and learned:
             for k, s in self.usage.learned(task):
                 if len(picks) < max_tools:
                     add(k, 1.0 + s, "you used it for a similar request")

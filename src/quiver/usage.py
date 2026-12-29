@@ -188,6 +188,46 @@ class UsageStore:
                 scores[tool] = max(scores.get(tool, 0.0), j * min(1.0, 0.5 + 0.25 * n))
         return sorted(scores.items(), key=lambda x: -x[1])[:limit]
 
+    def logged_requests(self, limit: int = 2000) -> list[tuple[str, frozenset[str]]]:
+        """Past requests with the set of tools each one led to, oldest first (the usage lane's
+        documents). The newest ``limit`` distinct requests."""
+        groups: dict[str, set[str]] = {}
+        for tool, query in self._db.execute("SELECT tool, query FROM learned ORDER BY rowid"):
+            groups.setdefault(query, set()).add(tool)
+        items = [(q, frozenset(ts)) for q, ts in groups.items()]
+        return items[-limit:]
+
+    def log_size(self) -> int:
+        return self._db.execute("SELECT COUNT(*) FROM learned").fetchone()[0]
+
+    def seed_requests(self, pairs) -> int:
+        """Add (request, tools it led to) pairs, e.g. from a public log, as if they had been
+        used here. Returns how many request-tool pairs were added."""
+        n = 0
+        with self._lock:
+            for query, tools in pairs:
+                for tool in sorted(set(tools)):
+                    if query and tool:
+                        self._db.execute(
+                            "INSERT INTO learned(tool, query, n) VALUES (?,?,1) "
+                            "ON CONFLICT(tool, query) DO UPDATE SET n=n+1",
+                            (tool, query),
+                        )
+                        n += 1
+            self._db.commit()
+        return n
+
+    def import_jsonl(self, path: Path | str) -> int:
+        """Seed from a JSON-lines log: one ``{"query": "...", "tools": ["server__tool", ...]}``
+        per line."""
+        pairs = []
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if line.strip():
+                    row = json.loads(line)
+                    pairs.append((str(row["query"]), [str(t) for t in row.get("tools") or []]))
+        return self.seed_requests(pairs)
+
     def frequent_sequences(self, min_count: int = 3, max_len: int = 4) -> list[tuple[tuple[str, ...], int]]:
         """Repeated runs of 2..max_len consecutive distinct calls, longest and commonest first."""
         grams: Counter = Counter()

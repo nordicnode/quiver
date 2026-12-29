@@ -80,14 +80,14 @@ def to_record(server: str, tool_id: str, doc: str) -> ToolRecord:
     return rec
 
 
-def load(data: Path, task: str, limit: int, seed: int):
+def load(data: Path, task: str, limit: int, seed: int, offset: int = 0):
     tools: dict[str, str] = {}
     for f in glob.glob(str(data / "tools_*.parquet")):
         for r in pq.read_table(f).to_pylist():
             tools[r["id"]] = r["documentation"]
     rows = pq.read_table(data / f"q_{task}.parquet").to_pylist()
     random.Random(seed).shuffle(rows)
-    rows = rows[:limit]
+    rows = rows[offset:offset + limit]
     queries = [(r["query"], [lab["id"] for lab in json.loads(r["labels"])]) for r in rows]
     prefixes = {prefix(i) for _, ids in queries for i in ids}
     recs, seen = [], set()
@@ -102,6 +102,20 @@ def load(data: Path, task: str, limit: int, seed: int):
             seen.add(rec.name)
             recs.append(rec)
     return recs, queries
+
+
+def usage_log(data: Path, task: str, spec: str, seed: int, offset: int, limit: int):
+    """(request, tool ids) pairs standing in for a usage log: ``OFFSET:LIMIT`` of the task's
+    requests in the same seed order, or a JSONL file of ``{"query": ..., "tools": [...]}``."""
+    if ":" not in spec:
+        with open(spec, encoding="utf-8") as f:
+            return [(r["query"], list(r["tools"])) for r in map(json.loads, f) if r]
+    lo, n = (int(x) for x in spec.split(":"))
+    if lo < offset + limit and offset < lo + n:
+        raise SystemExit("--usage-log overlaps the evaluated slice")
+    rows = pq.read_table(data / f"q_{task}.parquet").to_pylist()
+    random.Random(seed).shuffle(rows)
+    return [(r["query"], [lab["id"] for lab in json.loads(r["labels"])]) for r in rows[lo:lo + n]]
 
 
 def score(ranked: list[str], need: list[str]) -> tuple[bool, float]:
@@ -121,10 +135,15 @@ def main() -> None:
     ap.add_argument("--max-dense-tools", type=int, default=4000)
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--sparse", action="store_true", help="also run keyword + learned sparse")
+    ap.add_argument("--offset", type=int, default=0, help="skip this many requests (a fresh slice)")
+    ap.add_argument("--usage-log", default="",
+                    help="seed Quiver's usage memory and add a 'keyword + usage lane' setup: OFFSET:LIMIT of the "
+                         "same task's requests (same seed order, must not overlap the evaluated slice) or a "
+                         "JSONL file of {query, tools}; results are also split by whether the tools were logged")
     args = ap.parse_args()
     ks = [int(k) for k in args.k.split(",")]
     for task in args.tasks.split(","):
-        recs, queries = load(Path(args.data), task, args.limit, args.seed)
+        recs, queries = load(Path(args.data), task, args.limit, args.seed, args.offset)
         cat = Catalog()
         for r in recs:
             cat.add(r)
@@ -149,6 +168,19 @@ def main() -> None:
                 hs = HybridRetriever(hy.dense, sparse=SparseIndex(cache_dir=str(Path(args.data) / "fe")))
                 hs.build(recs)
                 setups.append(("quiver hybrid + learned sparse", Planner(cat, hs)))
+        logged: set[str] | None = None
+        if args.usage_log:
+            from quiver.usage import UsageStore
+
+            logs = usage_log(Path(args.data), task, args.usage_log, args.seed, args.offset, args.limit)
+            to_q = {v: k for k, v in by_q.items()}
+            store = UsageStore()
+            store.seed_requests([(q, [to_q.get(t, t) for t in ids]) for q, ids in logs])
+            logged = {t for _, ids in logs for t in ids}
+            lane_planner = Planner(cat, kw, store)
+            lane_planner.use_lane = True
+            setups.append(("quiver keyword + usage lane", lane_planner))
+            print(f"  (usage memory seeded with {len(logs)} logged requests)", file=sys.stderr)
         if args.sparse:
             from quiver.retrieval.sparse import SparseIndex
 
@@ -159,23 +191,35 @@ def main() -> None:
             setups.append(("quiver keyword + learned sparse", Planner(cat, sp)))
         multi = sum(len(n) > 1 for _, n in queries)
         print(f"\n{task}: {len(queries)} requests ({multi} multi-tool), {len(recs)} tools")
+        groups = {"": [True] * len(queries)}
+        if logged is not None:
+            seen = [all(t in logged for t in need) for _, need in queries]
+            groups[f"seen in log ({sum(seen)})"] = seen
+            groups[f"unseen ({len(seen) - sum(seen)})"] = [not x for x in seen]
         for label, planner in setups:
-            cells = []
             t0 = time.time()
+            results: dict[int, list[tuple[bool, float]]] = {}
             for k in ks:
-                comp = rec_sum = 0.0
+                res = []
                 for q, need in queries:
                     if planner is None:
                         ranked = [by_q[x] for x, _ in base.search(q, k, expand=False)]
                     else:
                         ranked = [by_q[p.tool] for p in planner.plan(q, max_tools=k)]
-                    c, r = score(ranked, need)
-                    comp += c
-                    rec_sum += r
-                cells.append(f"@{k} complete {comp / len(queries):5.1%} recall {rec_sum / len(queries):5.1%}")
+                    res.append(score(ranked, need))
+                results[k] = res
             ms = (time.time() - t0) / (len(queries) * len(ks)) * 1000
-            print(f"  {label:30} " + "   ".join(cells) + f"   ({ms:.0f} ms/request)", flush=True)
-
+            for gname, mask in groups.items():
+                cells = []
+                for k in ks:
+                    sel = [x for x, m in zip(results[k], mask, strict=True) if m]
+                    if sel:
+                        comp = sum(c for c, _ in sel) / len(sel)
+                        rec = sum(r for _, r in sel) / len(sel)
+                        cells.append(f"@{k} complete {comp:5.1%} recall {rec:5.1%}")
+                name = f"{label}, {gname}" if gname else label
+                tail = "" if gname else f"   ({ms:.0f} ms/request)"
+                print(f"  {name:30} " + "   ".join(cells) + tail, flush=True)
 
 if __name__ == "__main__":
     main()
