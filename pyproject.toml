@@ -15,6 +15,8 @@ dependencies = [
   "pyyaml>=6",
   "anyio>=4",
   "jsonschema>=4",  # also pulled in by mcp; used directly to validate quiver_call arguments
+  "httpx2>=2.18",  # used directly by the model proxy
+  "starlette>=0.52",  # used directly by the model proxy
 ]
 
 [project.optional-dependencies]
