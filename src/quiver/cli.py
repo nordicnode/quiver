@@ -148,8 +148,10 @@ def cmd_expand(args) -> None:
     async def go():
         async with Gateway(_config(args)) as gw:
             recs = list(gw.catalog)
-            n = gw.expander.generate(recs, progress=lambda a, b: print(f"  {a}/{b} tools", flush=True))
-            print(f"Wrote example requests for {n} new tools ({gw.expander.apply(recs)} of {len(recs)} covered).")
+            n = gw.expander.generate(recs, progress=lambda a, b: print(f"  {a}/{b} tools", flush=True),
+                                     refresh=args.refresh)
+            print(f"Wrote example requests for {n} new or changed tools "
+                  f"({gw.expander.apply(recs)} of {len(recs)} covered).")
 
     anyio.run(go)
 
@@ -283,6 +285,8 @@ def main(argv: list[str] | None = None) -> None:
 
     p = sub.add_parser("expand", help="have an LLM write example requests for every tool (better search)")
     common(p)
+    p.add_argument("--refresh", action="store_true",
+                   help="rewrite every tool's examples (tools that are new or changed are always written)")
     p.set_defaults(fn=cmd_expand)
 
     p = sub.add_parser("proxy", help="model proxy with built-in tool search, for any Anthropic-format or "
