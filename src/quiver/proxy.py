@@ -796,8 +796,18 @@ class LoadoutProxy:
 
     async def _native(self, body: dict[str, Any], headers: dict[str, str],
                       check: _NativeCheck | None = None) -> dict[str, Any]:
-        work = self.rewrite(body)
+        async def nxt(work, content, searches):
+            return await self._native_next(work, content, searches)
+
+        return await self._search_loop(self.rewrite(body), headers, nxt, check)
+
+    async def _search_loop(self, work: dict[str, Any], headers: dict[str, str], nxt,
+                           check: _NativeCheck | None = None) -> dict[str, Any]:
+        """The non-streamed search loop of native and inline mode: send, answer the model's
+        searches inside the proxy (``nxt`` builds the next request), until it answers. Words
+        the model wrote in a search round open the client's message, as when streamed."""
         resp: dict[str, Any] = {}
+        earlier: list[dict[str, Any]] = []
         for _ in range(MAX_SEARCH_ROUNDS + 1):
             if check:
                 check.next_request(work)
@@ -807,14 +817,23 @@ class LoadoutProxy:
                 check.calls([b.get("name") for b in content if b.get("type") == "tool_use"])
             searches = [b for b in content if b.get("type") == "tool_use" and b.get("name") == SEARCH_TOOL]
             if not searches:
-                return resp
+                return self._with_earlier(resp, earlier)
             others = [b for b in content if b.get("type") == "tool_use" and b.get("name") != SEARCH_TOOL]
             if others:
                 # The model searched and called real tools in the same turn: return the real
                 # calls to the client and drop the search (its loads are not needed yet).
-                return {**resp, "content": [b for b in content if b.get("name") != SEARCH_TOOL]}
-            work = await self._native_next(work, content, searches)
+                return self._with_earlier({**resp, "content": [b for b in content if b.get("name") != SEARCH_TOOL]},
+                                          earlier)
+            earlier.append({"role": "assistant", "content": content})
+            work = await nxt(work, content, searches)
         return resp
+
+    @staticmethod
+    def _with_earlier(resp: dict[str, Any], earlier: list[dict[str, Any]]) -> dict[str, Any]:
+        if not earlier:
+            return resp
+        return {**resp, "content": AnthropicShape().with_earlier_text(
+            {"role": "assistant", "content": resp.get("content") or []}, earlier)["content"]}
 
     async def _native_next(self, work: dict[str, Any], content: list[dict[str, Any]],
                      searches: list[dict[str, Any]]) -> dict[str, Any]:
@@ -840,17 +859,11 @@ class LoadoutProxy:
     async def _messages_inline(self, body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
         work, searchable = self.rewrite_inline(body)
         state = _InlineState(self._conv_key(body), {t["name"]: t for t in body.get("tools") or []}, searchable)
-        resp: dict[str, Any] = {}
-        for _ in range(MAX_SEARCH_ROUNDS + 1):
-            resp = await self._send(work, headers)
-            content = resp.get("content") or []
-            searches = [b for b in content if b.get("type") == "tool_use" and b.get("name") == SEARCH_TOOL]
-            if not searches:
-                return resp
-            if any(b.get("type") == "tool_use" and b.get("name") != SEARCH_TOOL for b in content):
-                return {**resp, "content": [b for b in content if b.get("name") != SEARCH_TOOL]}
-            work = await self._inline_next(work, content, searches, state)
-        return resp
+
+        async def nxt(work, content, searches):
+            return await self._inline_next(work, content, searches, state)
+
+        return await self._search_loop(work, headers, nxt)
 
     async def _inline_next(self, work: dict[str, Any], content: list[dict[str, Any]], searches: list[dict[str, Any]],
                      state: _InlineState) -> dict[str, Any]:
@@ -952,10 +965,13 @@ class LoadoutProxy:
             return "internal", (text, True)
         return "real", (name, inner)
 
-    def _finish(self, shape: Shape, resp, a_up, verdicts, hidden, prefix: str) -> dict[str, Any]:
+    def _finish(self, shape: Shape, resp, a_up, verdicts, hidden, prefix: str,
+                earlier: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         """Hand the client its answer and remember what the upstream saw for it. Internal calls
         left in a turn that also has real ones are dropped, from the client's copy and from
-        the upstream's record alike (an unanswered call would make the next request invalid)."""
+        the upstream's record alike (an unanswered call would make the next request invalid).
+        Words the model wrote in ``earlier`` (hidden) rounds open the client's message, as they
+        do when the answer is streamed; the upstream has them in the hidden turns."""
         def upstream_form(c: Call) -> Any:
             return None if verdicts[c.id][0] == "internal" else c.raw
 
@@ -966,7 +982,7 @@ class LoadoutProxy:
             return c.raw if kind == "pass" else shape.real_call(c, *val)
 
         up_msg = shape.map_calls(a_up, upstream_form)
-        client_msg = shape.map_calls(a_up, client_form)
+        client_msg = shape.with_earlier_text(shape.map_calls(a_up, client_form), earlier or [])
         stop = None
         if verdicts and all(v[0] == "internal" for v in verdicts.values()):  # out of rounds: end in words
             up_msg, client_msg = shape.ensure_text(up_msg, NO_TOOLS), shape.ensure_text(client_msg, NO_TOOLS)
@@ -997,6 +1013,7 @@ class LoadoutProxy:
         req = self._pinned_setup(shape, body)
         work = req.work
         resp: dict[str, Any] = {}
+        earlier: list[dict[str, Any]] = []  # the assistant messages of hidden rounds
         for rnd in range(MAX_SEARCH_ROUNDS + 1):
             resp = await self._send(work, headers, shape.name)
             a_up = shape.assistant(resp)
@@ -1011,9 +1028,10 @@ class LoadoutProxy:
                 results = [(cid, verdicts[cid][1][0], verdicts[cid][1][1]) for cid in internal]
                 add = [a_up] + shape.results(results)
                 req.hidden += add
+                earlier.append(a_up)
                 work = {**work, "messages": work["messages"] + add}
                 continue
-            return self._finish(shape, resp, a_up, verdicts, req.hidden, req.prefix)
+            return self._finish(shape, resp, a_up, verdicts, req.hidden, req.prefix, earlier)
         return resp
 
     # ---------------------------------------------------------------- live streaming

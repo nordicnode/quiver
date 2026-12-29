@@ -141,6 +141,11 @@ class Shape:
         """``msg`` with ``text`` as its words when it has none (so it is never empty)."""
         raise NotImplementedError
 
+    def with_earlier_text(self, msg: dict[str, Any], earlier: list[dict[str, Any]]) -> dict[str, Any]:
+        """``msg`` with the words of ``earlier`` assistant messages (rounds the client never
+        saw, such as a hidden search) put before its own, as a streamed answer carries them."""
+        raise NotImplementedError
+
     def canon(self, msg: dict[str, Any]) -> str:
         """A form of a message that survives a client re-serialising it."""
         raise NotImplementedError
@@ -219,6 +224,11 @@ class AnthropicShape(Shape):
         if not any(isinstance(b, dict) and b.get("type") == "text" and b.get("text") for b in content):
             content.append({"type": "text", "text": text})
         return {**msg, "content": content}
+
+    def with_earlier_text(self, msg, earlier):
+        texts = [b for m in earlier for b in m.get("content") or []
+                 if isinstance(b, dict) and b.get("type") == "text" and b.get("text")]
+        return {**msg, "content": copy.deepcopy(texts) + list(msg.get("content") or [])} if texts else msg
 
     def canon(self, msg):
         c = msg.get("content")
@@ -304,6 +314,16 @@ class OpenAIShape(Shape):
 
     def ensure_text(self, msg, text):
         return msg if msg.get("content") else {**msg, "content": text}
+
+    def with_earlier_text(self, msg, earlier):
+        def words(m: dict[str, Any]) -> str:
+            c = m.get("content")
+            if isinstance(c, list):
+                return "".join(p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+            return c or ""
+
+        before = "".join(words(m) for m in earlier)
+        return {**msg, "content": before + words(msg)} if before else msg
 
     def canon(self, msg):
         role = msg.get("role")

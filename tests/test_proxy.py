@@ -256,3 +256,25 @@ def test_vectors_are_reused_across_tool_lists():
     assert inner.docs == len(tools) + 1
     index.search(list(reversed(tools)), "add a note", 5)  # reordered: a new index, no new vectors
     assert inner.docs == len(tools) + 1
+
+
+# ---------------------------------------------------------------- words before a hidden search (#29)
+
+async def test_native_and_inline_non_streamed_answers_keep_words_written_before_a_search():
+    for mode in ("native", "inline"):
+        seen = []
+
+        async def upstream(body, headers, seen=seen):
+            seen.append(body)
+            if len(seen) == 1:
+                return {"role": "assistant", "stop_reason": "tool_use", "content": [
+                    {"type": "text", "text": "Let me look."},
+                    {"type": "tool_use", "id": "t1", "name": SEARCH_TOOL, "input": {"task": "restart docker web"}}]}
+            return {"role": "assistant", "stop_reason": "tool_use", "content": [
+                {"type": "tool_use", "id": "t2", "name": "docker__restart_container", "input": {"container": "web"}}]}
+
+        out = await LoadoutProxy(transport=upstream, mode=mode).messages(
+            {"model": "m", "max_tokens": 9, "tools": _client_tools(),
+             "messages": [{"role": "user", "content": "restart docker web"}]})
+        assert [b["type"] for b in out["content"]] == ["text", "tool_use"], mode
+        assert out["content"][0]["text"] == "Let me look." and out["content"][1]["name"] == "docker__restart_container"
