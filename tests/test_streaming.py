@@ -557,3 +557,58 @@ async def test_app_streams_sse_and_maps_early_failures_to_http_status():
     check_anthropic(events_of([raw.decode()]))
     status, _, raw = await asgi_post(app, "/v1/messages", body)
     assert status == 429 and json.loads(raw)["error"]["type"] == "rate_limit_error"
+
+
+# ---------------------------------------------------------------- a retried round starts afresh (#2)
+
+
+def _answered_and_used(req):
+    """(tool_result ids, tool_use ids) of an Anthropic request."""
+    used = {b["id"] for m in req["messages"] if m["role"] == "assistant" and isinstance(m["content"], list)
+            for b in m["content"] if b.get("type") == "tool_use"}
+    answered = {b["tool_use_id"] for m in req["messages"] if m["role"] == "user" and isinstance(m["content"], list)
+                for b in m["content"] if b.get("type") == "tool_result"}
+    return answered, used
+
+
+async def test_pinned_stream_retry_does_not_answer_calls_from_the_failed_attempt():
+    # Attempt 1 is a search call that completes, then the stream drops before message_stop:
+    # nothing reached the client, so the round is retried and the retry has a new call id.
+    dropped = a_start("msg_a") + a_tool(0, "toolu_A", SEARCH_TOOL, {"task": TASK})
+    http = StreamHttp(dropped, a_start("msg_b") + a_tool(0, "toolu_B", SEARCH_TOOL, {"task": TASK}) + a_end("tool_use"),
+                      a_start("msg_c") + a_text(0, "done") + a_end())
+    p = proxy(http)
+    msg = check_anthropic(events_of(await collect(p.stream_messages(
+        {"stream": True, "tools": anthropic_tools(), "messages": [{"role": "user", "content": TASK}]}))))
+    assert msg["content"] == [{"type": "text", "text": "done"}] and p.stats["retries"] == 1
+    answered, used = _answered_and_used(http.calls[2])
+    assert answered == used == {"toolu_B"}
+
+
+async def test_openai_pinned_stream_retry_does_not_answer_calls_from_the_failed_attempt():
+    # The call is complete (finish_reason came) but the stream drops before [DONE].
+    dropped = o_sse(o_delta(role="assistant"), *o_call(0, "call_A", SEARCH_TOOL, {"task": TASK}),
+                    o_finish("tool_calls"), done=False)
+    http = StreamHttp(dropped,
+                      o_sse(o_delta(role="assistant"), *o_call(0, "call_B", SEARCH_TOOL, {"task": TASK}),
+                            o_finish("tool_calls")),
+                      o_sse(o_delta(content="done"), o_finish("stop")))
+    p = proxy(http)
+    text, calls, finish, _ = check_openai(events_of(await collect(p.stream_chat_completions(
+        {"stream": True, "tools": openai_tools(), "messages": [{"role": "user", "content": TASK}]}))))
+    assert text == "done" and finish == "stop" and not calls
+    req = http.calls[2]
+    used = {c["id"] for m in req["messages"] if m["role"] == "assistant" for c in m.get("tool_calls") or []}
+    answered = {m["tool_call_id"] for m in req["messages"] if m["role"] == "tool"}
+    assert answered == used == {"call_B"}
+
+
+async def test_native_stream_retry_without_a_search_does_not_start_another_round():
+    # Attempt 1 searched and dropped; the retry answers directly. The dropped search must not
+    # make the proxy go round again with nothing to answer.
+    http = StreamHttp(a_start("msg_a") + a_tool(0, "toolu_A", SEARCH_TOOL, {"task": TASK}),
+                      a_start("msg_b") + a_text(0, "no tools needed") + a_end())
+    p = proxy(http, mode="native")
+    msg = check_anthropic(events_of(await collect(p.stream_messages(
+        {"stream": True, "tools": anthropic_tools(), "messages": [{"role": "user", "content": TASK}]}))))
+    assert msg["content"] == [{"type": "text", "text": "no tools needed"}] and len(http.calls) == 2

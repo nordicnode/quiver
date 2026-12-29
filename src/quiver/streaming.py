@@ -299,7 +299,9 @@ class Relay:
     Used as the ``sink`` of :meth:`quiver.resilience.Upstream.complete`: ``begin`` is called at
     the start of every attempt, ``event`` with every event of it (after the upstream's own
     accumulator accepted it), and ``delivered`` says whether this attempt has sent the client
-    anything (from then on the attempt must not be retried).
+    anything (from then on the attempt must not be retried). ``on_attempt`` (optional) is called
+    at the start of every attempt, so whoever ``decide`` reports to can drop what it learned
+    from an attempt that failed: a retry is a new answer, with new call ids.
     """
 
     shape = "base"
@@ -307,6 +309,7 @@ class Relay:
     def __init__(self, emit: Emit) -> None:
         self._emit = emit
         self.decide: Decide = lambda call: call
+        self.on_attempt: Callable[[], None] | None = None
         self.started = False  # the client has its message head
         self.finished = False
         self.delivered = False  # this attempt has sent the client something
@@ -326,6 +329,8 @@ class Relay:
             raise RuntimeError("a new attempt after output was delivered")
         self.attempts += 1
         self._reset_round()
+        if self.on_attempt is not None:
+            self.on_attempt()
 
     async def event(self, event: str, data: str) -> None:
         raise NotImplementedError

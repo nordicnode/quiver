@@ -970,6 +970,7 @@ class LoadoutProxy:
             policy.start_round(rnd, work)
             relay.start_round()
             relay.decide = policy.decide
+            relay.on_attempt = policy.begin_attempt
             resp = await self._send_live(work, headers, shape.name, relay)
             aborted = bool(resp.get("quiver"))  # the loop detector cut the answer off
             await relay.close_round(complete=not aborted)
@@ -1015,8 +1016,14 @@ class _Live:
     def start_round(self, rnd: int, work: dict[str, Any]) -> None:
         self.rnd = rnd
         self.work = work
-        self.hidden: list[dict[str, Any]] = []  # calls of this round the client does not get
-        self.real = 0  # calls of this round the client gets
+        self.begin_attempt()
+
+    def begin_attempt(self) -> None:
+        """An attempt at the current round starts (the first, or a retry or fallback). What an
+        earlier attempt decided is dropped: its calls are not in the answer that counts, and
+        answering them would make the next upstream request invalid."""
+        self.hidden: list[dict[str, Any]] = []  # calls of this attempt the client does not get
+        self.real = 0  # calls of this attempt the client gets
 
     def decide(self, raw: dict[str, Any]) -> dict[str, Any] | None:
         """A complete tool call -> what the client gets, or None to keep it in the proxy."""
@@ -1076,8 +1083,8 @@ class _PinnedLive(_Live):
         self.shape = shape
         self.req = req
 
-    def start_round(self, rnd, work):
-        super().start_round(rnd, work)
+    def begin_attempt(self):
+        super().begin_attempt()
         self.seen: set[str] = set()
         self.verdicts: dict[str, tuple[str, Any]] = {}
 
