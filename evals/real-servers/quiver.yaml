@@ -3,8 +3,8 @@
 # and a git repo at $QUIVER_TEST_DIR/quiver-repo (only needed for suite.py --e2e).
 # Python servers: pip install mcp-server-git mcp-server-fetch mcp-server-time
 #                 pip install mcp-server-sqlite 'mcp<2'   # sqlite server breaks on mcp>=2
-# Behind a proxy, npx servers also need HTTPS_PROXY/HTTP_PROXY/etc. listed in each
-# server's env: — Quiver/the SDK otherwise strips them and npx hangs to the 60s timeout.
+# mcp-server-sqlite crashes on startup with mcp>=2 (an upstream bug), hence the pin above.
+# Proxy and CA settings are passed to stdio servers automatically (see docs/CONFIGURATION.md).
 servers:
   filesystem:
     command: npx
