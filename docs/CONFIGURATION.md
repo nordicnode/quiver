@@ -5,8 +5,10 @@
 The short version is in the [README](../README.md#setup). The rest:
 
 - **Install extras.** `pip install "quiver-mcp[dense] @ git+https://github.com/nordicnode/quiver"`.
-  The `dense` extra adds a small local embedding model (CPU only) for better search; leave it
-  out for keyword search only.
+  The `dense` extra adds a small local embedding model (CPU only) for hybrid search; without it
+  Quiver searches by keyword. `settings.dense.backend` (`auto` by default) or
+  `QUIVER_DENSE_BACKEND` can force `fastembed` or `none`; a backend or model that cannot load
+  warns once and falls back to keyword search.
 - **Demo fleet.** `quiver search --demo "..."` (also `serve`, `status`, `expand`) uses ten
   built-in fake servers, so you can try Quiver with no config.
 - **MCP gateway.** `quiver serve` runs over stdio; `quiver serve --http 127.0.0.1:8765` serves
@@ -56,7 +58,7 @@ settings:
   max_tools: 8                     # tools loaded per search
   max_per_server: 5                # at most this many slots per server, unless the task names it (default 60% of max_tools; 0: off)
   pinned: [github__get_me]         # tools that are always loaded
-  dense: { backend: fastembed, model: snowflake/snowflake-arctic-embed-m }   # or backend: none
+  dense: { backend: auto }         # auto (hybrid if dense extra installed, else keyword) | fastembed | none
   result_budget_chars: 12000       # longer results are trimmed, with a handle to page through
   memo_ttl_s: 60                   # repeat read-only calls within 60 s answered from memory (0: off)
   call_timeout_s: 120
@@ -109,6 +111,7 @@ variables below.
 | `QUIVER_LLM_BASE_URL`, `QUIVER_LLM_MODEL`, `QUIVER_LLM_API_KEY` | The model `quiver expand` uses to write example requests (required, or pass `--use-default-endpoint` for the free public one, a third party) |
 | `QUIVER_UPSTREAM`, `QUIVER_OPENAI_UPSTREAM` | Proxy upstreams, same as `--upstream` and `--openai-upstream` |
 | `QUIVER_UPSTREAM_KEY` | API key the proxy sends upstream; when unset, the client's own key is passed through |
+| `QUIVER_DENSE_BACKEND` | Forces the dense backend: `fastembed`, `none`, or `auto` (the default: hybrid when the `dense` extra is installed, else keyword). An explicit `settings.dense.backend` or proxy `--dense` wins |
 | `QUIVER_DENSE_MODEL` | Default embedding model when none is configured: a fastembed model name, or the folder of a model trained with `scripts/train_retriever.py` (see [TRAINING.md](TRAINING.md)) |
 
 ## Commands
@@ -121,7 +124,7 @@ variables below.
 | `quiver expand` | Has an LLM write example requests for every tool, which improves search |
 | `quiver serve` | Runs the gateway over stdio, or `--http HOST:PORT` for Streamable HTTP |
 | `quiver proxy` | Runs the model proxy in front of your model API (flags below) |
-| `quiver eval` | Runs the built-in retrieval benchmark (`-k`, `--dense`, `--no-examples`) |
+| `quiver eval` | Runs the built-in retrieval benchmark (`-k`, `--dense` to force hybrid, `--no-examples`); default auto uses hybrid when the `dense` extra is installed, else keyword |
 
 `serve`, `search`, `status` and `expand` take `-c/--config` and `--demo` (a built-in fleet of
 ten fake servers, no setup needed).
@@ -164,7 +167,7 @@ exits and shows an example. A request in a format with no upstream gets a 404.
 | `--allow-host NAME` | none | A DNS name the proxy is reached by, besides `localhost`, IP addresses and `--host` (repeatable) |
 | `-k` | `8` | Tools loaded per search |
 | `--core NAME ...` | none | Tools that are never held back |
-| `--dense MODEL` | `$QUIVER_DENSE_MODEL`, else `snowflake/snowflake-arctic-embed-m` | Embedding model or trained-model folder, or `''` for keyword-only. Without the `dense` extra installed, the proxy says so in one line and searches by keyword |
+| `--dense MODEL` | `auto` | Embedding model or trained-model folder; `auto` (default) is hybrid if the `dense` extra is installed, else keyword; `''` or `none` forces keyword. A model that cannot load warns once and falls back to keyword. Default model: `settings.dense.model`, else `$QUIVER_DENSE_MODEL`, else `snowflake/snowflake-arctic-embed-m` |
 | `--fallback URL` | none | Fallback Anthropic-format upstream (repeatable) |
 | `--openai-fallback URL` | none | Fallback OpenAI-format upstream (repeatable) |
 | `--max-concurrency N` | `0` (no limit) | Requests in flight per upstream; the rest wait in the proxy |

@@ -2,6 +2,28 @@
 
 Living report, updated as work lands. Newest first.
 
+## 2026-12-29: dense-default (HANDOFF item 4)
+
+**Done**
+- **One dense resolver** (`quiver.retrieval.dense.resolve_backend` / `resolve_embedder`):
+  `auto` (the new default) uses hybrid retrieval when the optional `dense` extra (fastembed)
+  is installed and keyword-only otherwise. `settings.dense.backend`, the proxy `--dense` flag
+  or `QUIVER_DENSE_BACKEND` forces `fastembed` or `none`; a backend or model that cannot load
+  warns once and falls back to keyword search instead of crashing. Gateway, proxy and
+  `quiver eval` all use it.
+- **`quiver eval`** defaults to `auto` and `--dense` forces hybrid. `--dense` now uses the
+  persistent `DenseIndex` vector cache under the data directory (`vectors.json`, model cache
+  under `models/`) like the gateway, instead of re-embedding on every run.
+- **Docs and tests**: README quick start, `quiver init` sample, CONFIGURATION and HOW-IT-WORKS
+  explain hybrid only with the `dense` extra installed; `tests/conftest.py` sets
+  `QUIVER_DENSE_BACKEND=none` so tests stay deterministic without fastembed; resolver tests
+  use fakes/monkeypatch. Demo eval output (`quiver eval -k 8`, with and without
+  `--no-examples`) is identical to main in keyword mode. 271 tests pass, ruff clean.
+
+**Limits**
+- The proxy still caches vectors in memory (`CachingEmbedder`) and uses fastembed's default
+  model cache; only the gateway and `quiver eval` share `<data_dir>/vectors.json` and `models/`.
+
 ## 2026-12-29: one-shot commands don't supervise
 
 **Done**
