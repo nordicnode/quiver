@@ -117,7 +117,7 @@ variables below.
 |---|---|
 | `quiver init [path]` | Writes a starter `quiver.yaml` (`--force` to overwrite) |
 | `quiver status` | Connects to every server, shows tool counts, safety findings and repeated call sequences |
-| `quiver search "task"` | Shows the tools Quiver would load for a task, and why (`-k`, `--json`) |
+| `quiver search "task"` | Shows the tools Quiver would load for a task, and why (`-k`, `--json`). Reads tool lists from the catalog snapshot (below); `--refresh` reconnects to every server, `--max-age SECONDS` (default 600) sets how old a snapshotted list may be |
 | `quiver expand` | Has an LLM write example requests for every tool, which improves search |
 | `quiver serve` | Runs the gateway over stdio, or `--http HOST:PORT` for Streamable HTTP |
 | `quiver proxy` | Runs the model proxy in front of your model API (flags below) |
@@ -125,6 +125,25 @@ variables below.
 
 `serve`, `search`, `status` and `expand` take `-c/--config` and `--demo` (a built-in fleet of
 ten fake servers, no setup needed).
+
+**Catalog snapshot.** Starting every server for each `quiver search` takes seconds, so tool lists
+are kept in `<data_dir>/catalog-snapshot.json` (file mode 0600). A running gateway writes it at
+startup and whenever a server's tools change; `quiver search` writes it for the servers it had to
+start. Each server's entry is keyed by a hash of its launch config (command, args, env, cwd, url,
+headers; never stored in plain text), so changing a server's config makes `search` start that
+server again; so does an entry older than `--max-age`, a change to `approvals.json` (for example
+after `quiver approve`), or a change to `allow_flagged` / `pin_definitions`. Only the servers that
+need it are started. Snapshotted definitions still go through the safety screen and the
+definition-pinning check on every load, so a definition changed since approval is held as usual.
+`serve`, `proxy`, `status` and `approve` always connect live.
+
+### Known upstream issues
+
+- **`mcp-server-sqlite`** (the reference SQLite server on PyPI) crashes at startup with the
+  current `mcp` Python SDK (2.x); Quiver shows the server's own traceback. Install it with the
+  1.x SDK until upstream fixes it: `pip install mcp-server-sqlite 'mcp<2'` (in its own virtual
+  environment if Quiver shares one with `mcp>=2`, then point `command:` at that environment's
+  `mcp-server-sqlite`).
 
 ## Proxy flags
 

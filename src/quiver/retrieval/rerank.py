@@ -18,7 +18,10 @@ class CrossEncoderReranker:
     def __init__(self, model: str = DEFAULT_RERANKER, cache_dir: str | None = None) -> None:
         from fastembed.rerank.cross_encoder import TextCrossEncoder
 
-        self._m = TextCrossEncoder(model_name=model, cache_dir=cache_dir)
+        from quiver.retrieval.download import announce_download
+
+        with announce_download(model, TextCrossEncoder.list_supported_models(), cache_dir, "reranker"):
+            self._m = TextCrossEncoder(model_name=model, cache_dir=cache_dir)
         self.name = model
         self._docs: dict[str, str] = {}
 

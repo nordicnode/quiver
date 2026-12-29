@@ -29,7 +29,10 @@ class SparseIndex:
         from fastembed import SparseTextEmbedding  # optional dependency
 
         self.name = model
-        self._model = SparseTextEmbedding(model_name=model, cache_dir=cache_dir)
+        from quiver.retrieval.download import announce_download
+
+        with announce_download(model, SparseTextEmbedding.list_supported_models(), cache_dir, "sparse model"):
+            self._model = SparseTextEmbedding(model_name=model, cache_dir=cache_dir)
         self._has_query_embed = hasattr(self._model, "query_embed")
         self.cache_path = cache_path
         self._keys: list[str] = []

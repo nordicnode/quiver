@@ -59,15 +59,19 @@ class BM25Index:
         self.doc_expander = None  # a SparseIndex: adds learned terms to each tool at index time
         self._docs: list[_Doc] = []
         self._df: Counter = Counter()
+        self._post: dict[str, list[int]] = {}  # term -> indices of the docs that contain it
         self._avgdl = 0.0
 
     def build(self, records: list[ToolRecord]) -> None:
         self._docs = []
         self._df = Counter()
+        self._post = {}
         learned = self.doc_expander.expansion_terms(records) if self.doc_expander else {}
         for r in records:
             toks = tool_tokens(r, learned.get(r.qualified))
             tf = Counter(toks)
+            for term in tf:
+                self._post.setdefault(term, []).append(len(self._docs))
             self._docs.append(_Doc(r.qualified, tf, len(toks)))
             self._df.update(tf.keys())
         self._avgdl = (sum(d.length for d in self._docs) / len(self._docs)) if self._docs else 0.0
@@ -102,16 +106,20 @@ class BM25Index:
                     weights[t] = 0.5 * w
         if not weights or not self._docs:
             return []
-        scores: list[tuple[str, float]] = []
-        for d in self._docs:
-            s = 0.0
-            for term, w in weights.items():
-                f = d.tf.get(term)
-                if not f:
-                    continue
+        # Inverted index: only documents that contain a query term are scored. Terms are
+        # added in the same order for every document, so the sums are the same floats a
+        # scan over all documents gives.
+        acc: dict[int, float] = {}
+        for term, w in weights.items():
+            post = self._post.get(term)
+            if not post:
+                continue
+            idf = w * self._idf(term)
+            for i in post:
+                d = self._docs[i]
+                f = d.tf[term]
                 denom = f + self.k1 * (1 - self.b + self.b * d.length / (self._avgdl or 1))
-                s += w * self._idf(term) * (f * (self.k1 + 1)) / denom
-            if s > 0:
-                scores.append((d.key, s))
+                acc[i] = acc.get(i, 0.0) + idf * (f * (self.k1 + 1)) / denom
+        scores = [(self._docs[i].key, s) for i, s in acc.items() if s > 0]
         scores.sort(key=lambda x: (-x[1], x[0]))
         return scores[:limit]
