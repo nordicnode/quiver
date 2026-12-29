@@ -71,3 +71,56 @@ Keep the frozen variant on by default only if:
 
 Otherwise it ships opt-in behind `QUIVER_SPLIT=1` (or is dropped if it has no benefit
 anywhere). Every number is reported either way, including losses.
+
+## Result and decision (2026-12-29)
+
+Frozen variant: variant B as above (`QUIVER_SPLIT=1`), keyword-only, no threshold or other
+tuning changed after dev. Raw results: `evals/real-fixes/splitting-main.json` and
+`evals/real-fixes/splitting-v1.json` (every number, including complete@k split by tools
+needed: 1, 2, 3+).
+
+Dev complete@5 / complete@10 (main → variant):
+- restgpt-tmdb 46.3 / 57.4 → 46.3 / 57.4 (0 / 0)
+- restgpt-spotify 30.0 / 57.5 → 30.0 / 57.5 (0 / 0)
+- taskbench-daily 82.5 / 95.0 → 85.0 / 95.0 (+2.5 / 0)
+- ultratool 26.0 / 46.0 → 25.5 / 43.0 (−0.5 / −3.0)
+- apigen 75.0 / 81.5 → 74.0 / 81.0 (−1.0 / −0.5)
+- demo heldout @3/5/8 70/90/100 → 70/90/100; tuned 68/84/96 → 68/84/96.
+Dev sum of complete@5 + complete@10: 597.2 → 594.7 (−2.5). Dev loss causes (observed, not
+patched before freeze): comma-separated value fragments ("saturation 80", "2023") become
+steps whose top keyword tool is lexical noise and take coverage slots; and when splitting
+produces more than `max_intents` (6) fragments, the extra steps push action steps past the
+cap (ultratool q53, q74, q78, q192).
+
+Blind complete@5 / complete@10 (main → variant, run once):
+| Set | main | variant | Δ |
+|---|---|---|---|
+| ToolBench 0–199 | 35.0 / 48.0 | 36.5 / 48.0 | +1.5 / 0 |
+| ToolBench 200–399 | 28.0 / 39.5 | 29.0 / 38.5 | +1.0 / −1.0 |
+| ToolLens | 9.0 / 15.0 | 10.0 / 14.0 | +1.0 / −1.0 |
+| ReverseChain | 5.5 / 6.0 | 5.5 / 6.0 | 0 / 0 |
+| T-Eval step (50) | 38.0 / 64.0 | 38.0 / 62.0 | 0 / −2.0 |
+| AutoTools music | 0.0 / 12.5 | 0.0 / 12.5 | 0 / 0 |
+| API-Bank | 38.6 / 43.6 | 38.6 / 43.6 | 0 / 0 |
+| AppBench | 50.0 / 65.6 | 50.0 / 65.6 | 0 / 0 |
+| Sum | 204.1 / 294.2 | 207.6 / 290.2 | +3.5 / −4.0 |
+
+Summed blind complete@5 + complete@10: 498.3 → 497.8 (−0.5). Demo blind @3/5/8 unchanged:
+blind 68/84/92, blind2 60/80/87, blind3 80/93/97, blind4 80/90/95.
+
+Rule check:
+- (a) **fails**: summed blind complete@5 + complete@10 is 0.5 lower than main.
+- (b) **fails**: T-Eval step drops 2.0 points at @10 (64.0 → 62.0, one request of 50);
+  ToolBench 200–399 and ToolLens drop 1.0 at @10.
+- (c) **passes**: no demo blind set changes at k=5 or k=8.
+
+**Decision: ships opt-in behind `QUIVER_SPLIT=1`, default off.** Main's behaviour is unchanged
+when the flag is not set.
+
+Example check ("read my notes file and remember who the budget owner is", real-server
+fixture, keyword): with the flag the fragment stays its own step; its top keyword tool is
+`deepwiki__read_wiki_contents`, outside the top 5 of "read my notes file"
+(`filesystem__read_file`, `read_multiple_files`, `read_media_file`, `read_text_file`,
+`get_file_info`). The loadout still misses `memory__create_entities`/`add_observations`
+because the fragment's keyword top is DeepWiki, not memory. Offline real-server suite: 8/12
+on both settings.
