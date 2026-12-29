@@ -319,3 +319,53 @@ def test_upstream_precedence_flag_then_env_then_yaml(monkeypatch, tmp_path):
     cfg_file.write_text("proxy:\n  upstrem: https://typo.example\n")
     with pytest.raises(ValueError, match="upstrem"):
         load_config(cfg_file)
+
+
+def _run_proxy_command(monkeypatch, tmp_path, argv):
+    """Run ``quiver proxy`` up to the point it would serve; returns (proxy, guard)."""
+    import uvicorn
+
+    import quiver.proxy as qp
+
+    monkeypatch.delenv("QUIVER_UPSTREAM", raising=False)
+    monkeypatch.delenv("QUIVER_OPENAI_UPSTREAM", raising=False)
+    monkeypatch.chdir(tmp_path)
+    built = {}
+    real_build_app = qp.build_app
+
+    def build_app(proxy, guard=None):
+        built["proxy"], built["guard"] = proxy, guard
+        return real_build_app(proxy, guard)
+
+    monkeypatch.setattr(qp, "build_app", build_app)
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: built.setdefault("served", True))
+    main(["proxy", "--openai-upstream", "https://api.example.com/v1", "--capability-cache", "", *argv])
+    assert built["served"]
+    return built["proxy"], built["guard"]
+
+
+def test_proxy_command_without_fastembed_falls_back_to_keyword_search(monkeypatch, tmp_path, caplog):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def no_fastembed(name, *a, **k):
+        if name.split(".")[0] == "fastembed":
+            raise ImportError("No module named 'fastembed'")
+        return real_import(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", no_fastembed)
+    with caplog.at_level("WARNING"):
+        proxy, _ = _run_proxy_command(monkeypatch, tmp_path, ["--dense", "snowflake/snowflake-arctic-embed-m"])
+    notices = [r.getMessage() for r in caplog.records if "fastembed" in r.getMessage()]
+    assert len(notices) == 1 and "BM25" in notices[0] and "\n" not in notices[0]
+    retr = proxy.index._factory()
+    assert retr.dense is None and retr.mode == "bm25"
+
+
+def test_proxy_command_passes_allowed_origins_and_hosts(monkeypatch, tmp_path):
+    _, guard = _run_proxy_command(monkeypatch, tmp_path, ["--dense", "", "--allow-origin", "https://mine.example",
+                                                          "--allow-host", "quiver.lan", "--host", "box.local"])
+    assert guard.allowed_origins == {"https://mine.example"}
+    assert {"quiver.lan", "box.local"} <= guard.allowed_hosts
+    assert guard.refusal("POST", {"host": "box.local:8787", "content-type": "application/json"}) is None

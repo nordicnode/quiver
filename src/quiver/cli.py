@@ -137,6 +137,26 @@ def proxy_upstreams(args, cfg: Config) -> tuple[str | None, str | None]:
             args.openai_upstream or os.environ.get("QUIVER_OPENAI_UPSTREAM") or cfg.proxy.openai_upstream)
 
 
+def proxy_retriever_factory(dense_model: str | None):
+    """The proxy's retriever: hybrid (BM25 + embeddings) when the ``dense`` extra is installed
+    and a model is set, else BM25 only. A missing extra is a one-line notice, not a crash:
+    keyword search is the documented install. Vectors are cached by content across the tool
+    lists the proxy indexes."""
+    from quiver.proxy import CachingEmbedder
+    from quiver.retrieval.dense import DenseIndex, make_embedder
+    from quiver.retrieval.hybrid import HybridRetriever
+
+    emb = make_embedder("fastembed", dense_model, None) if dense_model else None
+    if emb is None:
+        return HybridRetriever
+    cached = CachingEmbedder(emb)
+
+    def factory():
+        return HybridRetriever(DenseIndex(cached))
+
+    return factory
+
+
 def cmd_proxy(args) -> None:
     cfg = load_config(args.config)
     upstream, openai_upstream = proxy_upstreams(args, cfg)
@@ -146,18 +166,15 @@ def cmd_proxy(args) -> None:
 
     import uvicorn
 
-    from quiver.proxy import CapabilityCache, LoadoutProxy, RequestGuard, build_app, default_capability_cache
-    from quiver.retrieval.hybrid import HybridRetriever
+    from quiver.proxy import (
+        CapabilityCache,
+        LoadoutProxy,
+        RequestGuard,
+        build_app,
+        default_capability_cache,
+    )
 
-    factory = HybridRetriever
-    if args.dense:
-        from quiver.proxy import CachingEmbedder
-        from quiver.retrieval.dense import DenseIndex, FastEmbedder
-
-        emb = CachingEmbedder(FastEmbedder(args.dense))  # vectors reused across tool lists
-
-        def factory():
-            return HybridRetriever(DenseIndex(emb))
+    factory = proxy_retriever_factory(args.dense)
 
     from quiver.resilience import ResilienceConfig, UpstreamSpec
 

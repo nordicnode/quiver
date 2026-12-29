@@ -122,7 +122,7 @@ exits and shows an example. A request in a format with no upstream gets a 404.
 | `--allow-host NAME` | none | A DNS name the proxy is reached by, besides `localhost`, IP addresses and `--host` (repeatable) |
 | `-k` | `8` | Tools loaded per search |
 | `--core NAME ...` | none | Tools that are never held back |
-| `--dense MODEL` | `$QUIVER_DENSE_MODEL`, else `snowflake/snowflake-arctic-embed-m` | Embedding model or trained-model folder, or `''` for keyword-only |
+| `--dense MODEL` | `$QUIVER_DENSE_MODEL`, else `snowflake/snowflake-arctic-embed-m` | Embedding model or trained-model folder, or `''` for keyword-only. Without the `dense` extra installed, the proxy says so in one line and searches by keyword |
 | `--fallback URL` | none | Fallback Anthropic-format upstream (repeatable) |
 | `--openai-fallback URL` | none | Fallback OpenAI-format upstream (repeatable) |
 | `--max-concurrency N` | `0` (no limit) | Requests in flight per upstream; the rest wait in the proxy |
