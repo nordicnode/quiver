@@ -20,6 +20,7 @@ from quiver.planner import Pick, Planner
 from quiver.reducer import ReducePolicy, Reducer, ResultStore
 from quiver.retrieval.dense import DenseIndex, make_embedder
 from quiver.retrieval.hybrid import HybridRetriever
+from quiver.schema import slim
 from quiver.security import Finding, screen
 from quiver.signals import is_read_only
 from quiver.upstream import UpstreamPool
@@ -31,25 +32,11 @@ PARAM_DESC_LIMIT = 240
 
 
 def slim_schema(schema: dict[str, Any]) -> dict[str, Any]:
-    """Same schema, shorter: long parameter descriptions are trimmed and noise keys removed."""
-    s = copy.deepcopy(schema or {"type": "object", "properties": {}})
+    """Same schema, shorter: long descriptions trimmed and annotation-only keywords removed.
 
-    def walk(node: Any) -> None:
-        if isinstance(node, dict):
-            for k in ("$comment", "examples", "$schema"):
-                node.pop(k, None)
-            d = node.get("description")
-            if isinstance(d, str) and len(d) > PARAM_DESC_LIMIT:
-                node["description"] = d[: PARAM_DESC_LIMIT - 1] + "\u2026"
-            for v in node.values():
-                walk(v)
-        elif isinstance(node, list):
-            for v in node:
-                walk(v)
-
-    walk(s)
-    s.setdefault("type", "object")
-    return s
+    Only schema-node keywords are touched: a parameter named ``examples`` or ``$comment``, or a
+    ``default`` object with a ``description`` key, is data and passes through unchanged."""
+    return slim(schema, PARAM_DESC_LIMIT)
 
 
 def short_description(rec: ToolRecord, limit: int = DESC_LIMIT) -> str:
