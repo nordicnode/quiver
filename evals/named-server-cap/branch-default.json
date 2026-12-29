@@ -1,0 +1,5769 @@
+{
+ "_meta": {
+  "quiver": "/home/mikey/.capy/worktrees/jam_01MB1Y7MGRKEBTGTQ3FG223HM8/quiver/src/quiver/__init__.py",
+  "mode": "bm25",
+  "tools": 66,
+  "expansions": true,
+  "named_server_cap": false,
+  "servers": [
+   "browser",
+   "calendar",
+   "docker",
+   "filesystem",
+   "github",
+   "jira",
+   "postgres",
+   "sentry",
+   "shell",
+   "slack"
+  ],
+  "real": {
+   "quiver": "/home/mikey/.capy/worktrees/jam_01MB1Y7MGRKEBTGTQ3FG223HM8/quiver/src/quiver/__init__.py",
+   "mode": "bm25",
+   "tools": 52,
+   "named_server_cap": false,
+   "servers": [
+    "deepwiki",
+    "fetch",
+    "filesystem",
+    "git",
+    "memory",
+    "sqlite",
+    "thinking",
+    "time"
+   ]
+  }
+ },
+ "heldout": [
+  {
+   "task": "Somebody broke the build. Pull the logs of the failed Actions job and tell the team in Slack what went wrong.",
+   "need": [
+    "github__list_workflow_runs",
+    "github__get_job_logs",
+    "slack__slack_post_message"
+   ],
+   "loadouts": {
+    "3": [
+     "github__get_job_logs",
+     "github__list_workflow_runs",
+     "slack__slack_post_message"
+    ],
+    "5": [
+     "github__get_job_logs",
+     "github__list_workflow_runs",
+     "slack__slack_post_message",
+     "slack__slack_list_channels",
+     "slack__slack_reply_to_thread"
+    ],
+    "8": [
+     "github__get_job_logs",
+     "github__list_workflow_runs",
+     "slack__slack_post_message",
+     "slack__slack_list_channels",
+     "slack__slack_reply_to_thread",
+     "slack__slack_search_messages",
+     "slack__slack_get_channel_history",
+     "shell__run_command"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Grab the latest crash from Sentry with its stack trace and file a GitHub issue for it.",
+   "need": [
+    "sentry__list_issues",
+    "sentry__get_issue_details",
+    "github__create_issue"
+   ],
+   "loadouts": {
+    "3": [
+     "sentry__get_issue_details",
+     "sentry__list_issues",
+     "github__create_issue"
+    ],
+    "5": [
+     "sentry__get_issue_details",
+     "sentry__list_issues",
+     "github__create_issue",
+     "sentry__search_events",
+     "github__get_issue"
+    ],
+    "8": [
+     "sentry__get_issue_details",
+     "sentry__list_issues",
+     "github__create_issue",
+     "sentry__search_events",
+     "github__get_issue",
+     "github__list_issues",
+     "sentry__resolve_issue",
+     "github__get_file_contents"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Set up a one hour planning session with the design team next week.",
+   "need": [
+    "calendar__find_free_time",
+    "calendar__create_event"
+   ],
+   "loadouts": {
+    "3": [
+     "calendar__find_free_time",
+     "calendar__create_event",
+     "jira__jira_assign_issue"
+    ],
+    "5": [
+     "calendar__find_free_time",
+     "calendar__create_event",
+     "calendar__list_events",
+     "jira__jira_assign_issue",
+     "jira__jira_search"
+    ],
+    "8": [
+     "calendar__find_free_time",
+     "calendar__create_event",
+     "calendar__list_events",
+     "calendar__update_event",
+     "jira__jira_assign_issue",
+     "jira__jira_search",
+     "calendar__delete_event",
+     "github__push_files"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Cancel tomorrow's standup.",
+   "need": [
+    "calendar__list_events",
+    "calendar__delete_event"
+   ],
+   "loadouts": {
+    "3": [
+     "calendar__list_events",
+     "calendar__update_event",
+     "jira__jira_add_comment"
+    ],
+    "5": [
+     "calendar__list_events",
+     "calendar__update_event",
+     "calendar__find_free_time",
+     "jira__jira_add_comment",
+     "jira__jira_search"
+    ],
+    "8": [
+     "calendar__list_events",
+     "calendar__update_event",
+     "calendar__find_free_time",
+     "calendar__delete_event",
+     "jira__jira_add_comment",
+     "jira__jira_search",
+     "github__add_issue_comment",
+     "github__list_issues"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "The web container keeps dying. Look at its logs and bring it back up.",
+   "need": [
+    "docker__container_logs",
+    "docker__restart_container"
+   ],
+   "loadouts": {
+    "3": [
+     "docker__restart_container",
+     "filesystem__search_files",
+     "docker__run_container"
+    ],
+    "5": [
+     "docker__restart_container",
+     "filesystem__search_files",
+     "docker__run_container",
+     "docker__container_logs",
+     "shell__grep_code"
+    ],
+    "8": [
+     "docker__restart_container",
+     "filesystem__search_files",
+     "docker__run_container",
+     "docker__container_logs",
+     "shell__grep_code",
+     "docker__list_containers",
+     "github__search_repositories",
+     "jira__jira_transition_issue"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Which tables do we have, and what columns does the payments table have?",
+   "need": [
+    "postgres__list_tables",
+    "postgres__describe_table"
+   ],
+   "loadouts": {
+    "3": [
+     "postgres__describe_table",
+     "postgres__execute",
+     "docker__restart_container"
+    ],
+    "5": [
+     "postgres__describe_table",
+     "postgres__execute",
+     "postgres__list_tables",
+     "docker__restart_container",
+     "sentry__search_events"
+    ],
+    "8": [
+     "postgres__describe_table",
+     "postgres__execute",
+     "postgres__list_tables",
+     "postgres__query"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Log in to the admin site with the test account and capture what the page shows.",
+   "need": [
+    "browser__browser_navigate",
+    "browser__browser_type",
+    "browser__browser_snapshot"
+   ],
+   "loadouts": {
+    "3": [
+     "postgres__describe_table",
+     "browser__browser_type",
+     "browser__browser_snapshot"
+    ],
+    "5": [
+     "postgres__describe_table",
+     "browser__browser_type",
+     "browser__browser_snapshot",
+     "postgres__explain_query",
+     "postgres__query"
+    ],
+    "8": [
+     "postgres__describe_table",
+     "browser__browser_type",
+     "browser__browser_snapshot",
+     "postgres__explain_query",
+     "postgres__query",
+     "browser__browser_navigate",
+     "browser__browser_fill_form",
+     "postgres__list_tables"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Write a new config file to disk and commit it to the repo on a new branch.",
+   "need": [
+    "filesystem__write_file",
+    "github__create_branch",
+    "github__create_or_update_file"
+   ],
+   "loadouts": {
+    "3": [
+     "github__create_or_update_file",
+     "filesystem__write_file",
+     "github__list_commits"
+    ],
+    "5": [
+     "github__create_or_update_file",
+     "filesystem__write_file",
+     "github__list_commits",
+     "github__push_files",
+     "filesystem__get_file_info"
+    ],
+    "8": [
+     "github__create_or_update_file",
+     "filesystem__write_file",
+     "github__list_commits",
+     "github__push_files",
+     "filesystem__get_file_info",
+     "github__create_branch",
+     "filesystem__edit_file",
+     "github__create_pull_request"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Catch me up on the replies in that Slack thread about the launch and react with a thumbs up.",
+   "need": [
+    "slack__slack_get_thread_replies",
+    "slack__slack_add_reaction"
+   ],
+   "loadouts": {
+    "3": [
+     "slack__slack_reply_to_thread",
+     "slack__slack_list_channels",
+     "slack__slack_search_messages"
+    ],
+    "5": [
+     "slack__slack_reply_to_thread",
+     "slack__slack_list_channels",
+     "slack__slack_search_messages",
+     "slack__slack_add_reaction",
+     "slack__slack_get_thread_replies"
+    ],
+    "8": [
+     "slack__slack_reply_to_thread",
+     "slack__slack_list_channels",
+     "slack__slack_search_messages",
+     "slack__slack_add_reaction",
+     "slack__slack_get_thread_replies",
+     "github__search_repositories",
+     "slack__slack_get_channel_history",
+     "docker__run_container"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Open a Jira task for the onboarding docs and put it in progress.",
+   "need": [
+    "jira__jira_create_issue",
+    "jira__jira_transition_issue"
+   ],
+   "loadouts": {
+    "3": [
+     "jira__jira_transition_issue",
+     "jira__jira_search",
+     "jira__jira_create_issue"
+    ],
+    "5": [
+     "jira__jira_transition_issue",
+     "jira__jira_search",
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "jira__jira_assign_issue"
+    ],
+    "8": [
+     "jira__jira_transition_issue",
+     "jira__jira_search",
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "jira__jira_assign_issue",
+     "filesystem__write_file",
+     "jira__jira_add_comment",
+     "filesystem__move_file"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Run the linter and the unit tests and show me the output.",
+   "need": [
+    "shell__run_command"
+   ],
+   "loadouts": {
+    "3": [
+     "postgres__query",
+     "shell__run_command",
+     "postgres__explain_query"
+    ],
+    "5": [
+     "postgres__query",
+     "shell__run_command",
+     "postgres__explain_query",
+     "github__list_workflow_runs",
+     "jira__jira_add_comment"
+    ],
+    "8": [
+     "postgres__query",
+     "shell__run_command",
+     "postgres__explain_query",
+     "github__list_workflow_runs",
+     "jira__jira_add_comment",
+     "jira__jira_search",
+     "postgres__execute",
+     "docker__run_container"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "What did the last five commits on main change? Then open a PR from my feature branch.",
+   "need": [
+    "github__list_commits",
+    "github__create_pull_request"
+   ],
+   "loadouts": {
+    "3": [
+     "github__create_pull_request",
+     "github__list_commits",
+     "filesystem__edit_file"
+    ],
+    "5": [
+     "github__create_pull_request",
+     "github__list_commits",
+     "github__merge_pull_request",
+     "filesystem__edit_file",
+     "browser__browser_navigate"
+    ],
+    "8": [
+     "github__create_pull_request",
+     "github__list_commits",
+     "github__merge_pull_request",
+     "github__list_pull_requests",
+     "github__create_or_update_file",
+     "filesystem__edit_file",
+     "calendar__update_event",
+     "browser__browser_navigate"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Delete the stale rows from the sessions table.",
+   "need": [
+    "postgres__execute"
+   ],
+   "loadouts": {
+    "3": [
+     "postgres__execute",
+     "postgres__describe_table",
+     "calendar__delete_event"
+    ],
+    "5": [
+     "postgres__execute",
+     "postgres__describe_table",
+     "postgres__query",
+     "calendar__delete_event",
+     "shell__run_command"
+    ],
+    "8": [
+     "postgres__execute",
+     "postgres__describe_table",
+     "postgres__query",
+     "postgres__list_tables"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Spin up a redis container exposing port 6379.",
+   "need": [
+    "docker__run_container"
+   ],
+   "loadouts": {
+    "3": [
+     "docker__run_container",
+     "docker__list_containers",
+     "github__create_branch"
+    ],
+    "5": [
+     "docker__run_container",
+     "docker__list_containers",
+     "docker__restart_container",
+     "github__create_branch",
+     "filesystem__edit_file"
+    ],
+    "8": [
+     "docker__run_container",
+     "docker__list_containers",
+     "docker__restart_container",
+     "docker__container_logs"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "How big is the uploads folder and when was it last modified?",
+   "need": [
+    "filesystem__get_file_info"
+   ],
+   "loadouts": {
+    "3": [
+     "filesystem__get_file_info",
+     "github__push_files",
+     "github__list_commits"
+    ],
+    "5": [
+     "filesystem__get_file_info",
+     "github__push_files",
+     "github__list_commits",
+     "filesystem__create_directory",
+     "filesystem__list_directory"
+    ],
+    "8": [
+     "filesystem__get_file_info",
+     "github__push_files",
+     "github__list_commits",
+     "filesystem__create_directory",
+     "filesystem__list_directory",
+     "filesystem__move_file",
+     "filesystem__search_files",
+     "github__get_file_contents"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Find every TODO in the codebase.",
+   "need": [
+    "shell__grep_code"
+   ],
+   "loadouts": {
+    "3": [
+     "shell__grep_code",
+     "jira__jira_search",
+     "slack__slack_search_messages"
+    ],
+    "5": [
+     "shell__grep_code",
+     "jira__jira_search",
+     "slack__slack_search_messages",
+     "filesystem__search_files",
+     "slack__slack_list_channels"
+    ],
+    "8": [
+     "shell__grep_code",
+     "jira__jira_search",
+     "slack__slack_search_messages",
+     "filesystem__search_files",
+     "slack__slack_list_channels",
+     "github__list_commits",
+     "github__search_repositories",
+     "sentry__search_events"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Get the details of issue 512 on GitHub and reply to it with a workaround.",
+   "need": [
+    "github__get_issue",
+    "github__add_issue_comment"
+   ],
+   "loadouts": {
+    "3": [
+     "github__add_issue_comment",
+     "github__get_issue",
+     "slack__slack_reply_to_thread"
+    ],
+    "5": [
+     "github__add_issue_comment",
+     "github__get_issue",
+     "slack__slack_reply_to_thread",
+     "slack__slack_list_channels",
+     "slack__slack_search_messages"
+    ],
+    "8": [
+     "github__add_issue_comment",
+     "github__get_issue",
+     "slack__slack_reply_to_thread",
+     "slack__slack_list_channels",
+     "slack__slack_search_messages",
+     "slack__slack_get_thread_replies",
+     "github__create_issue",
+     "github__list_issues"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Find who is in the Slack workspace and DM the on-call engineer.",
+   "need": [
+    "slack__slack_get_users",
+    "slack__slack_post_message"
+   ],
+   "loadouts": {
+    "3": [
+     "slack__slack_list_channels",
+     "slack__slack_post_message",
+     "slack__slack_search_messages"
+    ],
+    "5": [
+     "slack__slack_list_channels",
+     "slack__slack_post_message",
+     "slack__slack_search_messages",
+     "slack__slack_get_users",
+     "slack__slack_get_channel_history"
+    ],
+    "8": [
+     "slack__slack_list_channels",
+     "slack__slack_post_message",
+     "slack__slack_search_messages",
+     "slack__slack_get_users",
+     "slack__slack_get_channel_history",
+     "slack__slack_get_thread_replies",
+     "slack__slack_add_reaction",
+     "slack__slack_reply_to_thread"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Mark the Sentry error as fixed and post a note in the Jira ticket.",
+   "need": [
+    "sentry__resolve_issue",
+    "jira__jira_add_comment"
+   ],
+   "loadouts": {
+    "3": [
+     "sentry__resolve_issue",
+     "sentry__list_issues",
+     "jira__jira_add_comment"
+    ],
+    "5": [
+     "sentry__resolve_issue",
+     "sentry__list_issues",
+     "jira__jira_add_comment",
+     "jira__jira_search",
+     "jira__jira_transition_issue"
+    ],
+    "8": [
+     "sentry__resolve_issue",
+     "sentry__list_issues",
+     "jira__jira_add_comment",
+     "jira__jira_search",
+     "jira__jira_transition_issue",
+     "sentry__get_issue_details",
+     "jira__jira_assign_issue",
+     "sentry__search_events"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "List the files in the project root and read the package manifest.",
+   "need": [
+    "filesystem__list_directory",
+    "filesystem__read_file"
+   ],
+   "loadouts": {
+    "3": [
+     "filesystem__read_file",
+     "filesystem__list_directory",
+     "github__get_file_contents"
+    ],
+    "5": [
+     "filesystem__read_file",
+     "filesystem__list_directory",
+     "filesystem__search_files",
+     "github__get_file_contents",
+     "docker__build_image"
+    ],
+    "8": [
+     "filesystem__read_file",
+     "filesystem__list_directory",
+     "filesystem__search_files",
+     "filesystem__edit_file",
+     "github__get_file_contents",
+     "filesystem__create_directory",
+     "docker__build_image",
+     "postgres__query"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  }
+ ],
+ "tuned": [
+  {
+   "task": "The CI on main is failing. Find out why from the job logs, fix the code, and open a pull request with the fix.",
+   "need": [
+    "github__list_workflow_runs",
+    "github__get_job_logs",
+    "filesystem__edit_file",
+    "github__create_pull_request"
+   ],
+   "loadouts": {
+    "3": [
+     "github__get_job_logs",
+     "github__list_workflow_runs",
+     "shell__grep_code"
+    ],
+    "5": [
+     "github__get_job_logs",
+     "github__list_workflow_runs",
+     "shell__grep_code",
+     "github__create_pull_request",
+     "shell__run_command"
+    ],
+    "8": [
+     "github__get_job_logs",
+     "github__list_workflow_runs",
+     "shell__grep_code",
+     "github__create_pull_request",
+     "shell__run_command",
+     "github__get_pull_request_diff",
+     "github__list_pull_requests",
+     "postgres__query"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Run the test suite, read the file that fails, edit it, then post a summary in Slack.",
+   "need": [
+    "shell__run_command",
+    "filesystem__read_file",
+    "filesystem__edit_file",
+    "slack__slack_post_message"
+   ],
+   "loadouts": {
+    "3": [
+     "slack__slack_get_channel_history",
+     "slack__slack_list_channels",
+     "shell__run_command"
+    ],
+    "5": [
+     "slack__slack_get_channel_history",
+     "slack__slack_list_channels",
+     "shell__run_command",
+     "filesystem__read_file",
+     "filesystem__edit_file"
+    ],
+    "8": [
+     "slack__slack_get_channel_history",
+     "slack__slack_list_channels",
+     "shell__run_command",
+     "filesystem__read_file",
+     "filesystem__edit_file",
+     "slack__slack_post_message",
+     "slack__slack_get_thread_replies",
+     "slack__slack_search_messages"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Look at the most frequent Sentry error, get its stack trace, and create a Jira bug for it.",
+   "need": [
+    "sentry__list_issues",
+    "sentry__get_issue_details",
+    "jira__jira_create_issue"
+   ],
+   "loadouts": {
+    "3": [
+     "sentry__get_issue_details",
+     "sentry__list_issues",
+     "jira__jira_create_issue"
+    ],
+    "5": [
+     "sentry__get_issue_details",
+     "sentry__list_issues",
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "jira__jira_search"
+    ],
+    "8": [
+     "sentry__get_issue_details",
+     "sentry__list_issues",
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "jira__jira_search",
+     "sentry__search_events",
+     "sentry__resolve_issue",
+     "jira__jira_transition_issue"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Find a 30 minute slot when Ana and Ben are both free and put a meeting on the calendar.",
+   "need": [
+    "calendar__find_free_time",
+    "calendar__create_event"
+   ],
+   "loadouts": {
+    "3": [
+     "calendar__find_free_time",
+     "calendar__delete_event",
+     "calendar__list_events"
+    ],
+    "5": [
+     "calendar__find_free_time",
+     "calendar__delete_event",
+     "calendar__list_events",
+     "calendar__update_event",
+     "jira__jira_search"
+    ],
+    "8": [
+     "calendar__find_free_time",
+     "calendar__delete_event",
+     "calendar__list_events",
+     "calendar__update_event",
+     "jira__jira_search",
+     "calendar__create_event",
+     "slack__slack_search_messages",
+     "postgres__query"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Check which docker containers are down, read their logs and restart them.",
+   "need": [
+    "docker__list_containers",
+    "docker__container_logs",
+    "docker__restart_container"
+   ],
+   "loadouts": {
+    "3": [
+     "docker__restart_container",
+     "docker__container_logs",
+     "docker__list_containers"
+    ],
+    "5": [
+     "docker__restart_container",
+     "docker__container_logs",
+     "docker__list_containers",
+     "filesystem__read_file",
+     "postgres__query"
+    ],
+    "8": [
+     "docker__restart_container",
+     "docker__container_logs",
+     "docker__list_containers",
+     "filesystem__read_file",
+     "postgres__query",
+     "docker__run_container",
+     "slack__slack_get_channel_history",
+     "slack__slack_list_channels"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Why is the orders query slow? Show the table structure and the query plan.",
+   "need": [
+    "postgres__describe_table",
+    "postgres__explain_query"
+   ],
+   "loadouts": {
+    "3": [
+     "postgres__explain_query",
+     "postgres__describe_table",
+     "github__search_repositories"
+    ],
+    "5": [
+     "postgres__explain_query",
+     "postgres__describe_table",
+     "postgres__query",
+     "github__search_repositories",
+     "sentry__search_events"
+    ],
+    "8": [
+     "postgres__explain_query",
+     "postgres__describe_table",
+     "postgres__query",
+     "postgres__execute",
+     "postgres__list_tables",
+     "github__search_repositories",
+     "sentry__search_events",
+     "sentry__list_issues"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Go to the signup page, fill in the form and take a screenshot of the result.",
+   "need": [
+    "browser__browser_navigate",
+    "browser__browser_fill_form",
+    "browser__browser_take_screenshot"
+   ],
+   "loadouts": {
+    "3": [
+     "browser__browser_fill_form",
+     "browser__browser_navigate",
+     "jira__jira_create_issue"
+    ],
+    "5": [
+     "browser__browser_fill_form",
+     "browser__browser_navigate",
+     "browser__browser_take_screenshot",
+     "jira__jira_create_issue",
+     "jira__jira_get_issue"
+    ],
+    "8": [
+     "browser__browser_fill_form",
+     "browser__browser_navigate",
+     "browser__browser_take_screenshot",
+     "browser__browser_type",
+     "browser__browser_snapshot",
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "jira__jira_search"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Create a branch, push the updated config files and open a pull request asking Dana to review.",
+   "need": [
+    "github__create_branch",
+    "github__push_files",
+    "github__create_pull_request",
+    "github__request_review"
+   ],
+   "loadouts": {
+    "3": [
+     "github__create_pull_request",
+     "github__create_branch",
+     "jira__jira_create_issue"
+    ],
+    "5": [
+     "github__create_pull_request",
+     "github__create_branch",
+     "github__push_files",
+     "filesystem__write_file",
+     "jira__jira_create_issue"
+    ],
+    "8": [
+     "github__create_pull_request",
+     "github__create_branch",
+     "github__push_files",
+     "github__request_review",
+     "github__list_pull_requests",
+     "filesystem__write_file",
+     "jira__jira_create_issue",
+     "browser__browser_navigate"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Read yesterday's messages in the #incidents channel and reply in the thread about the outage.",
+   "need": [
+    "slack__slack_get_channel_history",
+    "slack__slack_reply_to_thread"
+   ],
+   "loadouts": {
+    "3": [
+     "slack__slack_get_thread_replies",
+     "slack__slack_search_messages",
+     "github__add_issue_comment"
+    ],
+    "5": [
+     "slack__slack_get_thread_replies",
+     "slack__slack_search_messages",
+     "slack__slack_get_channel_history",
+     "github__add_issue_comment",
+     "github__list_issues"
+    ],
+    "8": [
+     "slack__slack_get_thread_replies",
+     "slack__slack_search_messages",
+     "slack__slack_get_channel_history",
+     "slack__slack_reply_to_thread",
+     "slack__slack_post_message",
+     "github__add_issue_comment",
+     "github__list_issues",
+     "jira__jira_add_comment"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Move Jira ticket PROJ-42 to In Progress, assign it to me and leave a comment.",
+   "need": [
+    "jira__jira_transition_issue",
+    "jira__jira_assign_issue",
+    "jira__jira_add_comment"
+   ],
+   "loadouts": {
+    "3": [
+     "jira__jira_add_comment",
+     "jira__jira_transition_issue",
+     "github__add_issue_comment"
+    ],
+    "5": [
+     "jira__jira_add_comment",
+     "jira__jira_transition_issue",
+     "github__add_issue_comment",
+     "github__list_issues",
+     "jira__jira_assign_issue"
+    ],
+    "8": [
+     "jira__jira_add_comment",
+     "jira__jira_transition_issue",
+     "github__add_issue_comment",
+     "github__list_issues",
+     "jira__jira_assign_issue",
+     "jira__jira_get_issue",
+     "jira__jira_create_issue",
+     "github__request_review"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Search the code for the deprecated login function and replace every call in those files.",
+   "need": [
+    "shell__grep_code",
+    "filesystem__edit_file"
+   ],
+   "loadouts": {
+    "3": [
+     "shell__grep_code",
+     "filesystem__edit_file",
+     "shell__run_command"
+    ],
+    "5": [
+     "shell__grep_code",
+     "filesystem__edit_file",
+     "shell__run_command",
+     "filesystem__write_file",
+     "browser__browser_type"
+    ],
+    "8": [
+     "shell__grep_code",
+     "filesystem__edit_file",
+     "shell__run_command",
+     "filesystem__write_file",
+     "browser__browser_type",
+     "browser__browser_snapshot",
+     "github__create_or_update_file",
+     "filesystem__search_files"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "List open GitHub issues labelled bug and comment on each that we are looking into it.",
+   "need": [
+    "github__list_issues",
+    "github__add_issue_comment"
+   ],
+   "loadouts": {
+    "3": [
+     "github__list_issues",
+     "github__add_issue_comment",
+     "jira__jira_add_comment"
+    ],
+    "5": [
+     "github__list_issues",
+     "github__add_issue_comment",
+     "github__create_issue",
+     "jira__jira_add_comment",
+     "jira__jira_search"
+    ],
+    "8": [
+     "github__list_issues",
+     "github__add_issue_comment",
+     "github__create_issue",
+     "jira__jira_add_comment",
+     "jira__jira_search",
+     "github__get_issue",
+     "github__list_workflow_runs",
+     "jira__jira_create_issue"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Review pull request 87: read the diff and merge it with squash if it looks fine.",
+   "need": [
+    "github__get_pull_request_diff",
+    "github__merge_pull_request"
+   ],
+   "loadouts": {
+    "3": [
+     "github__merge_pull_request",
+     "github__get_pull_request_diff",
+     "slack__slack_get_thread_replies"
+    ],
+    "5": [
+     "github__merge_pull_request",
+     "github__get_pull_request_diff",
+     "github__request_review",
+     "slack__slack_search_messages",
+     "filesystem__search_files"
+    ],
+    "8": [
+     "github__merge_pull_request",
+     "github__get_pull_request_diff",
+     "github__request_review",
+     "github__create_pull_request",
+     "github__search_repositories",
+     "slack__slack_search_messages",
+     "filesystem__search_files",
+     "jira__jira_get_issue"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Count how many users signed up last week from the database and post the number to Slack.",
+   "need": [
+    "postgres__query",
+    "slack__slack_post_message"
+   ],
+   "loadouts": {
+    "3": [
+     "postgres__query",
+     "slack__slack_post_message",
+     "slack__slack_list_channels"
+    ],
+    "5": [
+     "postgres__query",
+     "slack__slack_post_message",
+     "slack__slack_list_channels",
+     "postgres__list_tables",
+     "slack__slack_get_channel_history"
+    ],
+    "8": [
+     "postgres__query",
+     "slack__slack_post_message",
+     "slack__slack_list_channels",
+     "postgres__list_tables",
+     "slack__slack_get_channel_history",
+     "postgres__execute",
+     "slack__slack_add_reaction",
+     "postgres__explain_query"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Build the docker image for the api and run it on port 8080.",
+   "need": [
+    "docker__build_image",
+    "docker__run_container"
+   ],
+   "loadouts": {
+    "3": [
+     "docker__run_container",
+     "docker__build_image",
+     "docker__restart_container"
+    ],
+    "5": [
+     "docker__run_container",
+     "docker__build_image",
+     "docker__restart_container",
+     "shell__run_command",
+     "docker__container_logs"
+    ],
+    "8": [
+     "docker__run_container",
+     "docker__build_image",
+     "docker__restart_container",
+     "shell__run_command",
+     "docker__container_logs",
+     "github__list_workflow_runs",
+     "docker__list_containers",
+     "postgres__query"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Move my 3pm meeting tomorrow to 4pm.",
+   "need": [
+    "calendar__list_events",
+    "calendar__update_event"
+   ],
+   "loadouts": {
+    "3": [
+     "calendar__update_event",
+     "calendar__list_events",
+     "github__add_issue_comment"
+    ],
+    "5": [
+     "calendar__update_event",
+     "calendar__list_events",
+     "calendar__create_event",
+     "github__add_issue_comment",
+     "github__list_issues"
+    ],
+    "8": [
+     "calendar__update_event",
+     "calendar__list_events",
+     "calendar__create_event",
+     "calendar__find_free_time",
+     "calendar__delete_event",
+     "github__add_issue_comment",
+     "github__list_issues",
+     "filesystem__move_file"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Find the README in the project folder and fix the typo in the install section.",
+   "need": [
+    "filesystem__search_files",
+    "filesystem__edit_file"
+   ],
+   "loadouts": {
+    "3": [
+     "filesystem__edit_file",
+     "filesystem__search_files",
+     "github__create_or_update_file"
+    ],
+    "5": [
+     "filesystem__edit_file",
+     "filesystem__search_files",
+     "github__create_or_update_file",
+     "github__get_file_contents",
+     "filesystem__read_file"
+    ],
+    "8": [
+     "filesystem__edit_file",
+     "filesystem__search_files",
+     "github__create_or_update_file",
+     "github__get_file_contents",
+     "filesystem__read_file",
+     "filesystem__list_directory",
+     "filesystem__write_file",
+     "shell__grep_code"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Resolve the Sentry issue once the fix is merged, and close the matching Jira ticket as Done.",
+   "need": [
+    "sentry__resolve_issue",
+    "jira__jira_transition_issue"
+   ],
+   "loadouts": {
+    "3": [
+     "sentry__resolve_issue",
+     "sentry__list_issues",
+     "jira__jira_transition_issue"
+    ],
+    "5": [
+     "sentry__resolve_issue",
+     "sentry__list_issues",
+     "jira__jira_transition_issue",
+     "jira__jira_search",
+     "sentry__get_issue_details"
+    ],
+    "8": [
+     "sentry__resolve_issue",
+     "sentry__list_issues",
+     "jira__jira_transition_issue",
+     "jira__jira_search",
+     "sentry__get_issue_details",
+     "jira__jira_assign_issue",
+     "jira__jira_add_comment",
+     "sentry__search_events"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Find the most recent commits on the release branch and announce them in Slack.",
+   "need": [
+    "github__list_commits",
+    "slack__slack_post_message"
+   ],
+   "loadouts": {
+    "3": [
+     "github__list_commits",
+     "slack__slack_post_message",
+     "slack__slack_list_channels"
+    ],
+    "5": [
+     "github__list_commits",
+     "slack__slack_post_message",
+     "slack__slack_list_channels",
+     "slack__slack_search_messages",
+     "github__list_workflow_runs"
+    ],
+    "8": [
+     "github__list_commits",
+     "slack__slack_post_message",
+     "slack__slack_list_channels",
+     "slack__slack_search_messages",
+     "github__list_workflow_runs",
+     "slack__slack_reply_to_thread",
+     "slack__slack_get_channel_history",
+     "github__create_or_update_file"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Open the dashboard in the browser, click the export button and save a screenshot.",
+   "need": [
+    "browser__browser_navigate",
+    "browser__browser_click",
+    "browser__browser_take_screenshot"
+   ],
+   "loadouts": {
+    "3": [
+     "browser__browser_click",
+     "browser__browser_snapshot",
+     "browser__browser_navigate"
+    ],
+    "5": [
+     "browser__browser_click",
+     "browser__browser_snapshot",
+     "browser__browser_navigate",
+     "browser__browser_take_screenshot",
+     "github__create_issue"
+    ],
+    "8": [
+     "browser__browser_click",
+     "browser__browser_snapshot",
+     "browser__browser_navigate",
+     "browser__browser_take_screenshot",
+     "github__create_issue",
+     "filesystem__write_file",
+     "browser__browser_fill_form",
+     "github__create_or_update_file"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Who in the Slack workspace has been talking about the billing migration? Search for it.",
+   "need": [
+    "slack__slack_search_messages"
+   ],
+   "loadouts": {
+    "3": [
+     "slack__slack_search_messages",
+     "github__search_repositories",
+     "slack__slack_get_users"
+    ],
+    "5": [
+     "slack__slack_search_messages",
+     "github__search_repositories",
+     "slack__slack_get_users",
+     "slack__slack_list_channels",
+     "sentry__search_events"
+    ],
+    "8": [
+     "slack__slack_search_messages",
+     "github__search_repositories",
+     "slack__slack_get_users",
+     "slack__slack_list_channels",
+     "sentry__search_events",
+     "slack__slack_get_channel_history",
+     "filesystem__search_files",
+     "slack__slack_add_reaction"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Add a new column to the users table and verify the change by describing the table.",
+   "need": [
+    "postgres__execute",
+    "postgres__describe_table"
+   ],
+   "loadouts": {
+    "3": [
+     "postgres__execute",
+     "postgres__describe_table",
+     "filesystem__edit_file"
+    ],
+    "5": [
+     "postgres__execute",
+     "postgres__describe_table",
+     "postgres__query",
+     "filesystem__edit_file",
+     "github__create_or_update_file"
+    ],
+    "8": [
+     "postgres__execute",
+     "postgres__describe_table",
+     "postgres__query",
+     "postgres__list_tables",
+     "filesystem__edit_file",
+     "github__create_or_update_file"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Get the file src/app.py from the nordicnode/cheers repo on GitHub and update it with a commit.",
+   "need": [
+    "github__get_file_contents",
+    "github__create_or_update_file"
+   ],
+   "loadouts": {
+    "3": [
+     "github__create_or_update_file",
+     "github__get_file_contents",
+     "filesystem__read_file"
+    ],
+    "5": [
+     "github__create_or_update_file",
+     "github__get_file_contents",
+     "github__list_commits",
+     "filesystem__read_file",
+     "filesystem__edit_file"
+    ],
+    "8": [
+     "github__create_or_update_file",
+     "github__get_file_contents",
+     "github__list_commits",
+     "github__push_files",
+     "github__merge_pull_request",
+     "filesystem__read_file",
+     "filesystem__edit_file",
+     "filesystem__list_directory"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Find all Jira bugs assigned to me that are still open and add a status comment to each.",
+   "need": [
+    "jira__jira_search",
+    "jira__jira_add_comment"
+   ],
+   "loadouts": {
+    "3": [
+     "jira__jira_search",
+     "github__add_issue_comment",
+     "github__list_issues"
+    ],
+    "5": [
+     "jira__jira_search",
+     "github__add_issue_comment",
+     "github__list_issues",
+     "jira__jira_create_issue",
+     "jira__jira_get_issue"
+    ],
+    "8": [
+     "jira__jira_search",
+     "github__add_issue_comment",
+     "github__list_issues",
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "jira__jira_add_comment",
+     "jira__jira_assign_issue",
+     "github__get_issue"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Rename the old logs folder to archive and create a fresh logs directory.",
+   "need": [
+    "filesystem__move_file",
+    "filesystem__create_directory"
+   ],
+   "loadouts": {
+    "3": [
+     "filesystem__move_file",
+     "filesystem__create_directory",
+     "postgres__execute"
+    ],
+    "5": [
+     "filesystem__move_file",
+     "filesystem__create_directory",
+     "postgres__execute",
+     "filesystem__write_file",
+     "github__push_files"
+    ],
+    "8": [
+     "filesystem__move_file",
+     "filesystem__create_directory",
+     "postgres__execute",
+     "filesystem__write_file",
+     "filesystem__list_directory",
+     "filesystem__search_files",
+     "github__push_files",
+     "calendar__update_event"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  }
+ ],
+ "blind": [
+  {
+   "task": "Pull up last night's errors in Sentry, dig into the worst one and assign a Jira ticket for it to Priya.",
+   "need": [
+    "sentry__list_issues",
+    "sentry__get_issue_details",
+    "jira__jira_create_issue",
+    "jira__jira_assign_issue"
+   ],
+   "loadouts": {
+    "3": [
+     "jira__jira_search",
+     "sentry__get_issue_details",
+     "sentry__list_issues"
+    ],
+    "5": [
+     "jira__jira_search",
+     "sentry__get_issue_details",
+     "sentry__list_issues",
+     "jira__jira_assign_issue",
+     "jira__jira_get_issue"
+    ],
+    "8": [
+     "jira__jira_search",
+     "sentry__get_issue_details",
+     "sentry__list_issues",
+     "jira__jira_assign_issue",
+     "jira__jira_get_issue",
+     "sentry__search_events",
+     "jira__jira_transition_issue",
+     "sentry__resolve_issue"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Book a call with the client for Thursday afternoon and invite Sam.",
+   "need": [
+    "calendar__create_event"
+   ],
+   "loadouts": {
+    "3": [
+     "calendar__update_event",
+     "calendar__list_events",
+     "filesystem__create_directory"
+    ],
+    "5": [
+     "calendar__update_event",
+     "calendar__list_events",
+     "calendar__create_event",
+     "filesystem__create_directory",
+     "filesystem__write_file"
+    ],
+    "8": [
+     "calendar__update_event",
+     "calendar__list_events",
+     "calendar__create_event",
+     "calendar__delete_event",
+     "calendar__find_free_time",
+     "filesystem__create_directory",
+     "filesystem__write_file",
+     "postgres__describe_table"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "What's on my schedule this week?",
+   "need": [
+    "calendar__list_events"
+   ],
+   "loadouts": {
+    "3": [
+     "calendar__create_event",
+     "calendar__list_events",
+     "sentry__list_issues"
+    ],
+    "5": [
+     "calendar__create_event",
+     "calendar__list_events",
+     "calendar__find_free_time",
+     "sentry__list_issues",
+     "github__list_commits"
+    ],
+    "8": [
+     "calendar__create_event",
+     "calendar__list_events",
+     "calendar__find_free_time",
+     "calendar__update_event",
+     "calendar__delete_event",
+     "sentry__list_issues",
+     "github__list_commits",
+     "postgres__query"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Push my meeting with Lee back by an hour.",
+   "need": [
+    "calendar__list_events",
+    "calendar__update_event"
+   ],
+   "loadouts": {
+    "3": [
+     "calendar__find_free_time",
+     "calendar__update_event",
+     "jira__jira_transition_issue"
+    ],
+    "5": [
+     "calendar__find_free_time",
+     "calendar__update_event",
+     "calendar__list_events",
+     "jira__jira_transition_issue",
+     "jira__jira_search"
+    ],
+    "8": [
+     "calendar__find_free_time",
+     "calendar__update_event",
+     "calendar__list_events",
+     "calendar__create_event",
+     "calendar__delete_event",
+     "jira__jira_transition_issue",
+     "jira__jira_search",
+     "github__push_files"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Our API container won't start. Check its status, see what the logs say and restart it.",
+   "need": [
+    "docker__list_containers",
+    "docker__container_logs",
+    "docker__restart_container"
+   ],
+   "loadouts": {
+    "3": [
+     "docker__restart_container",
+     "github__list_workflow_runs",
+     "slack__slack_post_message"
+    ],
+    "5": [
+     "docker__restart_container",
+     "github__list_workflow_runs",
+     "slack__slack_post_message",
+     "slack__slack_list_channels",
+     "docker__container_logs"
+    ],
+    "8": [
+     "docker__restart_container",
+     "github__list_workflow_runs",
+     "slack__slack_post_message",
+     "slack__slack_list_channels",
+     "docker__container_logs",
+     "docker__list_containers",
+     "docker__run_container",
+     "calendar__list_events"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Figure out why the invoices report query takes 40 seconds.",
+   "need": [
+    "postgres__explain_query"
+   ],
+   "loadouts": {
+    "3": [
+     "postgres__query",
+     "postgres__explain_query",
+     "sentry__search_events"
+    ],
+    "5": [
+     "postgres__query",
+     "postgres__explain_query",
+     "postgres__describe_table",
+     "sentry__search_events",
+     "github__search_repositories"
+    ],
+    "8": [
+     "postgres__query",
+     "postgres__explain_query",
+     "postgres__describe_table",
+     "postgres__execute",
+     "postgres__list_tables",
+     "sentry__search_events",
+     "github__search_repositories",
+     "filesystem__edit_file"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Back up the users table schema: show me its columns and indexes.",
+   "need": [
+    "postgres__describe_table"
+   ],
+   "loadouts": {
+    "3": [
+     "postgres__describe_table",
+     "postgres__query",
+     "filesystem__read_file"
+    ],
+    "5": [
+     "postgres__describe_table",
+     "postgres__query",
+     "postgres__execute",
+     "filesystem__read_file",
+     "github__get_file_contents"
+    ],
+    "8": [
+     "postgres__describe_table",
+     "postgres__query",
+     "postgres__execute",
+     "postgres__explain_query",
+     "postgres__list_tables"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Insert a test customer row into the customers table.",
+   "need": [
+    "postgres__execute"
+   ],
+   "loadouts": {
+    "3": [
+     "postgres__execute",
+     "postgres__query",
+     "shell__run_command"
+    ],
+    "5": [
+     "postgres__execute",
+     "postgres__query",
+     "postgres__describe_table",
+     "shell__run_command",
+     "jira__jira_add_comment"
+    ],
+    "8": [
+     "postgres__execute",
+     "postgres__query",
+     "postgres__describe_table",
+     "postgres__list_tables"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Open example.com, click Sign up, type my email in the form and screenshot the confirmation.",
+   "need": [
+    "browser__browser_navigate",
+    "browser__browser_click",
+    "browser__browser_type",
+    "browser__browser_take_screenshot"
+   ],
+   "loadouts": {
+    "3": [
+     "browser__browser_navigate",
+     "browser__browser_click",
+     "github__get_file_contents"
+    ],
+    "5": [
+     "browser__browser_navigate",
+     "browser__browser_click",
+     "browser__browser_snapshot",
+     "github__get_file_contents",
+     "calendar__list_events"
+    ],
+    "8": [
+     "browser__browser_navigate",
+     "browser__browser_click",
+     "browser__browser_snapshot",
+     "browser__browser_type",
+     "browser__browser_take_screenshot",
+     "github__get_file_contents",
+     "calendar__list_events",
+     "postgres__query"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Clone the settings from config.example.yaml into a new config.yaml file.",
+   "need": [
+    "filesystem__read_file",
+    "filesystem__write_file"
+   ],
+   "loadouts": {
+    "3": [
+     "github__get_file_contents",
+     "github__create_or_update_file",
+     "filesystem__read_file"
+    ],
+    "5": [
+     "github__get_file_contents",
+     "github__create_or_update_file",
+     "filesystem__read_file",
+     "filesystem__edit_file",
+     "filesystem__move_file"
+    ],
+    "8": [
+     "github__get_file_contents",
+     "github__create_or_update_file",
+     "filesystem__read_file",
+     "filesystem__edit_file",
+     "filesystem__move_file",
+     "filesystem__write_file",
+     "filesystem__create_directory",
+     "github__push_files"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Where are all the .env files under the project?",
+   "need": [
+    "filesystem__search_files"
+   ],
+   "loadouts": {
+    "3": [
+     "github__get_file_contents",
+     "filesystem__read_file",
+     "filesystem__search_files"
+    ],
+    "5": [
+     "github__get_file_contents",
+     "filesystem__read_file",
+     "filesystem__search_files",
+     "docker__run_container",
+     "github__push_files"
+    ],
+    "8": [
+     "github__get_file_contents",
+     "filesystem__read_file",
+     "filesystem__search_files",
+     "docker__run_container",
+     "github__push_files",
+     "filesystem__move_file",
+     "filesystem__list_directory",
+     "jira__jira_create_issue"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Tidy up: make a folder called old and move last year's reports into it.",
+   "need": [
+    "filesystem__create_directory",
+    "filesystem__move_file"
+   ],
+   "loadouts": {
+    "3": [
+     "shell__run_command",
+     "shell__grep_code",
+     "filesystem__move_file"
+    ],
+    "5": [
+     "shell__run_command",
+     "shell__grep_code",
+     "filesystem__move_file",
+     "filesystem__create_directory",
+     "jira__jira_transition_issue"
+    ],
+    "8": [
+     "shell__run_command",
+     "shell__grep_code",
+     "filesystem__move_file",
+     "filesystem__create_directory",
+     "jira__jira_transition_issue",
+     "jira__jira_search",
+     "filesystem__write_file",
+     "github__list_commits"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Run npm install and tell me if it worked.",
+   "need": [
+    "shell__run_command"
+   ],
+   "loadouts": {
+    "3": [
+     "shell__run_command",
+     "filesystem__read_file",
+     "github__list_workflow_runs"
+    ],
+    "5": [
+     "shell__run_command",
+     "filesystem__read_file",
+     "github__list_workflow_runs",
+     "postgres__query",
+     "docker__run_container"
+    ],
+    "8": [
+     "shell__run_command",
+     "filesystem__read_file",
+     "github__list_workflow_runs",
+     "postgres__query",
+     "docker__run_container",
+     "github__get_issue",
+     "github__list_issues",
+     "postgres__explain_query"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Find where we call the payments API in the source.",
+   "need": [
+    "shell__grep_code"
+   ],
+   "loadouts": {
+    "3": [
+     "shell__grep_code",
+     "sentry__search_events",
+     "github__search_repositories"
+    ],
+    "5": [
+     "shell__grep_code",
+     "sentry__search_events",
+     "github__search_repositories",
+     "slack__slack_search_messages",
+     "docker__restart_container"
+    ],
+    "8": [
+     "shell__grep_code",
+     "sentry__search_events",
+     "github__search_repositories",
+     "slack__slack_search_messages",
+     "docker__restart_container",
+     "filesystem__search_files",
+     "jira__jira_search",
+     "calendar__find_free_time"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Start a hotfix branch, commit the patched file, and open a PR into main.",
+   "need": [
+    "github__create_branch",
+    "github__create_or_update_file",
+    "github__create_pull_request"
+   ],
+   "loadouts": {
+    "3": [
+     "github__create_pull_request",
+     "github__create_or_update_file",
+     "browser__browser_navigate"
+    ],
+    "5": [
+     "github__create_pull_request",
+     "github__create_or_update_file",
+     "github__get_pull_request_diff",
+     "browser__browser_navigate",
+     "filesystem__search_files"
+    ],
+    "8": [
+     "github__create_pull_request",
+     "github__create_or_update_file",
+     "github__get_pull_request_diff",
+     "github__list_pull_requests",
+     "github__create_branch",
+     "browser__browser_navigate",
+     "filesystem__read_file",
+     "filesystem__search_files"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Has anyone already reported the login bug on GitHub? If not, file one.",
+   "need": [
+    "github__list_issues",
+    "github__create_issue"
+   ],
+   "loadouts": {
+    "3": [
+     "github__create_issue",
+     "github__push_files",
+     "jira__jira_create_issue"
+    ],
+    "5": [
+     "github__create_issue",
+     "github__push_files",
+     "github__list_issues",
+     "jira__jira_create_issue",
+     "jira__jira_search"
+    ],
+    "8": [
+     "github__create_issue",
+     "github__push_files",
+     "github__list_issues",
+     "github__create_branch",
+     "github__get_file_contents",
+     "filesystem__write_file",
+     "filesystem__move_file",
+     "jira__jira_create_issue"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Look over the changes in PR 230 and leave a review comment.",
+   "need": [
+    "github__get_pull_request_diff",
+    "github__add_issue_comment"
+   ],
+   "loadouts": {
+    "3": [
+     "github__get_pull_request_diff",
+     "github__add_issue_comment",
+     "jira__jira_add_comment"
+    ],
+    "5": [
+     "github__get_pull_request_diff",
+     "github__add_issue_comment",
+     "github__list_issues",
+     "jira__jira_add_comment",
+     "slack__slack_get_thread_replies"
+    ],
+    "8": [
+     "github__get_pull_request_diff",
+     "github__add_issue_comment",
+     "github__list_issues",
+     "github__request_review",
+     "github__merge_pull_request",
+     "jira__jira_add_comment",
+     "jira__jira_search",
+     "slack__slack_get_thread_replies"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Which of our repositories mention terraform?",
+   "need": [
+    "github__search_repositories"
+   ],
+   "loadouts": {
+    "3": [
+     "github__search_repositories",
+     "github__get_file_contents",
+     "slack__slack_search_messages"
+    ],
+    "5": [
+     "github__search_repositories",
+     "github__get_file_contents",
+     "github__get_issue",
+     "slack__slack_search_messages",
+     "jira__jira_search"
+    ],
+    "8": [
+     "github__search_repositories",
+     "github__get_file_contents",
+     "github__get_issue",
+     "github__list_issues",
+     "github__list_pull_requests",
+     "slack__slack_search_messages",
+     "jira__jira_search"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Ask Maria and Jo to review my open pull request.",
+   "need": [
+    "github__list_pull_requests",
+    "github__request_review"
+   ],
+   "loadouts": {
+    "3": [
+     "github__request_review",
+     "github__list_pull_requests",
+     "browser__browser_navigate"
+    ],
+    "5": [
+     "github__request_review",
+     "github__list_pull_requests",
+     "github__get_pull_request_diff",
+     "browser__browser_navigate",
+     "sentry__get_issue_details"
+    ],
+    "8": [
+     "github__request_review",
+     "github__list_pull_requests",
+     "github__get_pull_request_diff",
+     "github__add_issue_comment",
+     "github__list_issues",
+     "browser__browser_navigate",
+     "sentry__get_issue_details",
+     "sentry__list_issues"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Did the last deploy pipeline pass?",
+   "need": [
+    "github__list_workflow_runs"
+   ],
+   "loadouts": {
+    "3": [
+     "github__list_workflow_runs",
+     "github__get_job_logs",
+     "sentry__search_events"
+    ],
+    "5": [
+     "github__list_workflow_runs",
+     "github__get_job_logs",
+     "sentry__search_events",
+     "shell__run_command",
+     "docker__run_container"
+    ],
+    "8": [
+     "github__list_workflow_runs",
+     "github__get_job_logs",
+     "sentry__search_events",
+     "shell__run_command",
+     "docker__run_container",
+     "jira__jira_assign_issue",
+     "jira__jira_search",
+     "postgres__query"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Summarize what people said in #design today.",
+   "need": [
+    "slack__slack_get_channel_history"
+   ],
+   "loadouts": {
+    "3": [
+     "slack__slack_get_channel_history",
+     "slack__slack_get_thread_replies",
+     "calendar__find_free_time"
+    ],
+    "5": [
+     "slack__slack_get_channel_history",
+     "slack__slack_get_thread_replies",
+     "slack__slack_search_messages",
+     "calendar__find_free_time",
+     "calendar__list_events"
+    ],
+    "8": [
+     "slack__slack_get_channel_history",
+     "slack__slack_get_thread_replies",
+     "slack__slack_search_messages",
+     "slack__slack_post_message",
+     "slack__slack_reply_to_thread",
+     "calendar__find_free_time",
+     "calendar__list_events",
+     "sentry__search_events"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Find the Slack thread where we decided on the pricing and read all the replies.",
+   "need": [
+    "slack__slack_search_messages",
+    "slack__slack_get_thread_replies"
+   ],
+   "loadouts": {
+    "3": [
+     "slack__slack_get_thread_replies",
+     "slack__slack_list_channels",
+     "slack__slack_search_messages"
+    ],
+    "5": [
+     "slack__slack_get_thread_replies",
+     "slack__slack_list_channels",
+     "slack__slack_search_messages",
+     "slack__slack_reply_to_thread",
+     "slack__slack_get_channel_history"
+    ],
+    "8": [
+     "slack__slack_get_thread_replies",
+     "slack__slack_list_channels",
+     "slack__slack_search_messages",
+     "slack__slack_reply_to_thread",
+     "slack__slack_get_channel_history",
+     "filesystem__read_file",
+     "slack__slack_get_users",
+     "github__add_issue_comment"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Let #general know the office is closed Friday.",
+   "need": [
+    "slack__slack_list_channels",
+    "slack__slack_post_message"
+   ],
+   "loadouts": {
+    "3": [
+     "slack__slack_get_channel_history",
+     "slack__slack_add_reaction",
+     "calendar__list_events"
+    ],
+    "5": [
+     "slack__slack_get_channel_history",
+     "slack__slack_add_reaction",
+     "slack__slack_get_thread_replies",
+     "calendar__list_events",
+     "calendar__update_event"
+    ],
+    "8": [
+     "slack__slack_get_channel_history",
+     "slack__slack_add_reaction",
+     "slack__slack_get_thread_replies",
+     "slack__slack_search_messages",
+     "slack__slack_post_message",
+     "calendar__list_events",
+     "calendar__update_event",
+     "calendar__create_event"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "What's in progress on the PAY project in Jira? Close out PAY-17 when you're done.",
+   "need": [
+    "jira__jira_search",
+    "jira__jira_transition_issue"
+   ],
+   "loadouts": {
+    "3": [
+     "jira__jira_transition_issue",
+     "jira__jira_create_issue",
+     "jira__jira_get_issue"
+    ],
+    "5": [
+     "jira__jira_transition_issue",
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "jira__jira_search",
+     "sentry__resolve_issue"
+    ],
+    "8": [
+     "jira__jira_transition_issue",
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "jira__jira_search",
+     "sentry__resolve_issue",
+     "sentry__list_issues",
+     "github__merge_pull_request",
+     "github__list_pull_requests"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Tag the build as v2.3: build the image with that tag and run it.",
+   "need": [
+    "docker__build_image",
+    "docker__run_container"
+   ],
+   "loadouts": {
+    "3": [
+     "docker__build_image",
+     "docker__run_container",
+     "github__list_workflow_runs"
+    ],
+    "5": [
+     "docker__build_image",
+     "docker__run_container",
+     "github__list_workflow_runs",
+     "shell__run_command",
+     "github__search_repositories"
+    ],
+    "8": [
+     "docker__build_image",
+     "docker__run_container",
+     "github__list_workflow_runs",
+     "shell__run_command",
+     "github__search_repositories",
+     "jira__jira_add_comment",
+     "jira__jira_search",
+     "github__list_issues"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  }
+ ],
+ "blind2": [
+  {
+   "task": "Somebody broke checkout. Find the Sentry error with the most hits and comment its stack trace on JIRA ticket SHOP-88.",
+   "need": [
+    "sentry__list_issues",
+    "sentry__get_issue_details",
+    "jira__jira_add_comment"
+   ],
+   "loadouts": {
+    "3": [
+     "jira__jira_add_comment",
+     "sentry__search_events",
+     "jira__jira_create_issue"
+    ],
+    "5": [
+     "jira__jira_add_comment",
+     "sentry__search_events",
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "sentry__list_issues"
+    ],
+    "8": [
+     "jira__jira_add_comment",
+     "sentry__search_events",
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "sentry__list_issues",
+     "jira__jira_transition_issue",
+     "browser__browser_fill_form",
+     "sentry__resolve_issue"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Mark the Sentry issue about the null avatar as fixed.",
+   "need": [
+    "sentry__search_events",
+    "sentry__resolve_issue"
+   ],
+   "loadouts": {
+    "3": [
+     "sentry__resolve_issue",
+     "sentry__list_issues",
+     "sentry__get_issue_details"
+    ],
+    "5": [
+     "sentry__resolve_issue",
+     "sentry__list_issues",
+     "sentry__get_issue_details",
+     "sentry__search_events",
+     "jira__jira_transition_issue"
+    ],
+    "8": [
+     "sentry__resolve_issue",
+     "sentry__list_issues",
+     "sentry__get_issue_details",
+     "sentry__search_events",
+     "jira__jira_transition_issue",
+     "jira__jira_search",
+     "github__add_issue_comment",
+     "github__list_issues"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Cancel my dentist appointment on Friday.",
+   "need": [
+    "calendar__list_events",
+    "calendar__delete_event"
+   ],
+   "loadouts": {
+    "3": [
+     "calendar__update_event",
+     "calendar__list_events"
+    ],
+    "5": [
+     "calendar__update_event",
+     "calendar__list_events",
+     "calendar__create_event"
+    ],
+    "8": [
+     "calendar__update_event",
+     "calendar__list_events",
+     "calendar__create_event",
+     "calendar__delete_event"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "When are Ana, Ben and I all free for an hour next week? Put a planning session there.",
+   "need": [
+    "calendar__find_free_time",
+    "calendar__create_event"
+   ],
+   "loadouts": {
+    "3": [
+     "calendar__find_free_time",
+     "calendar__list_events",
+     "postgres__execute"
+    ],
+    "5": [
+     "calendar__find_free_time",
+     "calendar__list_events",
+     "calendar__update_event",
+     "postgres__execute",
+     "postgres__describe_table"
+    ],
+    "8": [
+     "calendar__find_free_time",
+     "calendar__list_events",
+     "calendar__update_event",
+     "calendar__create_event",
+     "postgres__execute",
+     "postgres__describe_table",
+     "calendar__delete_event",
+     "filesystem__write_file"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Which containers are running right now?",
+   "need": [
+    "docker__list_containers"
+   ],
+   "loadouts": {
+    "3": [
+     "docker__list_containers",
+     "docker__run_container",
+     "shell__run_command"
+    ],
+    "5": [
+     "docker__list_containers",
+     "docker__run_container",
+     "docker__container_logs",
+     "shell__run_command",
+     "browser__browser_snapshot"
+    ],
+    "8": [
+     "docker__list_containers",
+     "docker__run_container",
+     "docker__container_logs",
+     "docker__restart_container",
+     "shell__run_command",
+     "browser__browser_snapshot",
+     "browser__browser_take_screenshot",
+     "slack__slack_get_users"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Spin up a redis container for local testing.",
+   "need": [
+    "docker__run_container"
+   ],
+   "loadouts": {
+    "3": [
+     "docker__run_container",
+     "docker__list_containers",
+     "github__create_branch"
+    ],
+    "5": [
+     "docker__run_container",
+     "docker__list_containers",
+     "docker__restart_container",
+     "github__create_branch",
+     "filesystem__read_file"
+    ],
+    "8": [
+     "docker__run_container",
+     "docker__list_containers",
+     "docker__restart_container",
+     "docker__container_logs",
+     "github__create_branch",
+     "filesystem__read_file",
+     "jira__jira_add_comment",
+     "jira__jira_search"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Build the worker image from ./worker and tag it worker:dev.",
+   "need": [
+    "docker__build_image"
+   ],
+   "loadouts": {
+    "3": [
+     "docker__run_container",
+     "docker__build_image",
+     "github__list_workflow_runs"
+    ],
+    "5": [
+     "docker__run_container",
+     "docker__build_image",
+     "docker__restart_container",
+     "github__list_workflow_runs",
+     "jira__jira_add_comment"
+    ],
+    "8": [
+     "docker__run_container",
+     "docker__build_image",
+     "docker__restart_container",
+     "docker__container_logs",
+     "github__list_workflow_runs",
+     "jira__jira_add_comment",
+     "jira__jira_search",
+     "github__search_repositories"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "How many orders came in yesterday?",
+   "need": [
+    "postgres__query"
+   ],
+   "loadouts": {
+    "3": [
+     "postgres__query",
+     "postgres__list_tables",
+     "docker__list_containers"
+    ],
+    "5": [
+     "postgres__query",
+     "postgres__list_tables",
+     "docker__list_containers",
+     "postgres__describe_table",
+     "slack__slack_post_message"
+    ],
+    "8": [
+     "postgres__query",
+     "postgres__list_tables",
+     "docker__list_containers",
+     "postgres__describe_table",
+     "slack__slack_post_message",
+     "slack__slack_list_channels",
+     "postgres__execute",
+     "postgres__explain_query"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Drop the temp_import table, we don't need it any more.",
+   "need": [
+    "postgres__execute"
+   ],
+   "loadouts": {
+    "3": [
+     "postgres__execute",
+     "postgres__describe_table",
+     "filesystem__create_directory"
+    ],
+    "5": [
+     "postgres__execute",
+     "postgres__describe_table",
+     "postgres__query",
+     "filesystem__create_directory",
+     "docker__list_containers"
+    ],
+    "8": [
+     "postgres__execute",
+     "postgres__describe_table",
+     "postgres__query",
+     "postgres__list_tables",
+     "filesystem__create_directory"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "What tables do we have, and what does the sessions one look like?",
+   "need": [
+    "postgres__list_tables",
+    "postgres__describe_table"
+   ],
+   "loadouts": {
+    "3": [
+     "postgres__describe_table",
+     "github__search_repositories",
+     "postgres__execute"
+    ],
+    "5": [
+     "postgres__describe_table",
+     "github__search_repositories",
+     "postgres__execute",
+     "postgres__list_tables",
+     "slack__slack_search_messages"
+    ],
+    "8": [
+     "postgres__describe_table",
+     "github__search_repositories",
+     "postgres__execute",
+     "postgres__list_tables",
+     "slack__slack_search_messages",
+     "postgres__query",
+     "filesystem__search_files",
+     "github__get_file_contents"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Log into the staging admin panel at https://staging.example.com/admin with the test account.",
+   "need": [
+    "browser__browser_navigate",
+    "browser__browser_fill_form"
+   ],
+   "loadouts": {
+    "3": [
+     "browser__browser_navigate",
+     "github__get_file_contents",
+     "filesystem__search_files"
+    ],
+    "5": [
+     "browser__browser_navigate",
+     "github__get_file_contents",
+     "filesystem__search_files",
+     "filesystem__edit_file",
+     "github__search_repositories"
+    ],
+    "8": [
+     "browser__browser_navigate",
+     "github__get_file_contents",
+     "filesystem__search_files",
+     "filesystem__edit_file",
+     "github__search_repositories",
+     "filesystem__write_file",
+     "browser__browser_type",
+     "browser__browser_snapshot"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Grab a screenshot of our pricing page.",
+   "need": [
+    "browser__browser_navigate",
+    "browser__browser_take_screenshot"
+   ],
+   "loadouts": {
+    "3": [
+     "browser__browser_take_screenshot",
+     "browser__browser_snapshot",
+     "postgres__execute"
+    ],
+    "5": [
+     "browser__browser_take_screenshot",
+     "browser__browser_snapshot",
+     "browser__browser_navigate",
+     "postgres__execute",
+     "github__get_job_logs"
+    ],
+    "8": [
+     "browser__browser_take_screenshot",
+     "browser__browser_snapshot",
+     "browser__browser_navigate",
+     "browser__browser_click",
+     "browser__browser_fill_form",
+     "postgres__execute",
+     "github__get_job_logs",
+     "github__list_workflow_runs"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Change the port in docker-compose.yml from 8080 to 9090.",
+   "need": [
+    "filesystem__edit_file"
+   ],
+   "loadouts": {
+    "3": [
+     "filesystem__edit_file",
+     "filesystem__read_file",
+     "github__create_or_update_file"
+    ],
+    "5": [
+     "filesystem__edit_file",
+     "filesystem__read_file",
+     "github__create_or_update_file",
+     "docker__build_image",
+     "filesystem__search_files"
+    ],
+    "8": [
+     "filesystem__edit_file",
+     "filesystem__read_file",
+     "github__create_or_update_file",
+     "docker__build_image",
+     "filesystem__search_files",
+     "docker__run_container",
+     "filesystem__move_file",
+     "filesystem__write_file"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "How big is the logs folder and when was it last touched?",
+   "need": [
+    "filesystem__get_file_info"
+   ],
+   "loadouts": {
+    "3": [
+     "github__list_commits",
+     "filesystem__list_directory",
+     "filesystem__get_file_info"
+    ],
+    "5": [
+     "github__list_commits",
+     "filesystem__list_directory",
+     "filesystem__get_file_info",
+     "filesystem__create_directory",
+     "sentry__search_events"
+    ],
+    "8": [
+     "github__list_commits",
+     "filesystem__list_directory",
+     "filesystem__get_file_info",
+     "filesystem__create_directory",
+     "filesystem__search_files",
+     "sentry__search_events",
+     "slack__slack_get_channel_history",
+     "slack__slack_list_channels"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Show me what's in the src directory.",
+   "need": [
+    "filesystem__list_directory"
+   ],
+   "loadouts": {
+    "3": [
+     "filesystem__list_directory",
+     "filesystem__read_file",
+     "postgres__explain_query"
+    ],
+    "5": [
+     "filesystem__list_directory",
+     "filesystem__read_file",
+     "filesystem__create_directory",
+     "postgres__explain_query",
+     "postgres__query"
+    ],
+    "8": [
+     "filesystem__list_directory",
+     "filesystem__read_file",
+     "filesystem__create_directory",
+     "filesystem__move_file",
+     "filesystem__search_files",
+     "postgres__explain_query",
+     "postgres__query",
+     "postgres__describe_table"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Write a short CHANGELOG.md for version 1.4 with the commits since last week.",
+   "need": [
+    "github__list_commits",
+    "filesystem__write_file"
+   ],
+   "loadouts": {
+    "3": [
+     "github__create_or_update_file",
+     "github__list_commits",
+     "filesystem__edit_file"
+    ],
+    "5": [
+     "github__create_or_update_file",
+     "github__list_commits",
+     "github__push_files",
+     "filesystem__edit_file",
+     "filesystem__write_file"
+    ],
+    "8": [
+     "github__create_or_update_file",
+     "github__list_commits",
+     "github__push_files",
+     "github__create_branch",
+     "github__list_workflow_runs",
+     "filesystem__edit_file",
+     "filesystem__write_file",
+     "docker__build_image"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "What changed in pull request 212? Summarise the diff.",
+   "need": [
+    "github__get_pull_request_diff"
+   ],
+   "loadouts": {
+    "3": [
+     "github__get_pull_request_diff",
+     "github__request_review",
+     "sentry__get_issue_details"
+    ],
+    "5": [
+     "github__get_pull_request_diff",
+     "github__request_review",
+     "github__merge_pull_request",
+     "sentry__get_issue_details",
+     "jira__jira_create_issue"
+    ],
+    "8": [
+     "github__get_pull_request_diff",
+     "github__request_review",
+     "github__merge_pull_request",
+     "github__list_pull_requests",
+     "github__create_pull_request",
+     "sentry__get_issue_details",
+     "jira__jira_create_issue",
+     "postgres__query"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Ship it: merge PR 212 and tell #releases it's live.",
+   "need": [
+    "github__merge_pull_request",
+    "slack__slack_post_message"
+   ],
+   "loadouts": {
+    "3": [
+     "github__merge_pull_request",
+     "slack__slack_post_message",
+     "github__request_review"
+    ],
+    "5": [
+     "github__merge_pull_request",
+     "slack__slack_post_message",
+     "github__request_review",
+     "slack__slack_reply_to_thread",
+     "slack__slack_search_messages"
+    ],
+    "8": [
+     "github__merge_pull_request",
+     "slack__slack_post_message",
+     "github__request_review",
+     "slack__slack_reply_to_thread",
+     "slack__slack_search_messages",
+     "github__get_pull_request_diff",
+     "slack__slack_get_thread_replies",
+     "github__create_pull_request"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "The nightly build failed again. Pull the failing job's logs and open a GitHub issue with them.",
+   "need": [
+    "github__list_workflow_runs",
+    "github__get_job_logs",
+    "github__create_issue"
+   ],
+   "loadouts": {
+    "3": [
+     "github__get_job_logs",
+     "github__list_workflow_runs",
+     "sentry__get_issue_details"
+    ],
+    "5": [
+     "github__get_job_logs",
+     "github__list_workflow_runs",
+     "github__list_issues",
+     "docker__container_logs",
+     "sentry__get_issue_details"
+    ],
+    "8": [
+     "github__get_job_logs",
+     "github__list_workflow_runs",
+     "github__list_issues",
+     "github__get_issue",
+     "github__get_pull_request_diff",
+     "docker__container_logs",
+     "sentry__resolve_issue",
+     "sentry__list_issues"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Reply to Dan's question in the #support thread with the fix.",
+   "need": [
+    "slack__slack_search_messages",
+    "slack__slack_reply_to_thread"
+   ],
+   "loadouts": {
+    "3": [
+     "slack__slack_get_thread_replies",
+     "slack__slack_search_messages",
+     "github__add_issue_comment"
+    ],
+    "5": [
+     "slack__slack_get_thread_replies",
+     "slack__slack_search_messages",
+     "slack__slack_reply_to_thread",
+     "github__add_issue_comment",
+     "github__list_issues"
+    ],
+    "8": [
+     "slack__slack_get_thread_replies",
+     "slack__slack_search_messages",
+     "slack__slack_reply_to_thread",
+     "slack__slack_post_message",
+     "slack__slack_get_channel_history",
+     "github__add_issue_comment",
+     "github__list_issues",
+     "filesystem__edit_file"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Give the deploy announcement in #eng a thumbs up.",
+   "need": [
+    "slack__slack_get_channel_history",
+    "slack__slack_add_reaction"
+   ],
+   "loadouts": {
+    "3": [
+     "slack__slack_add_reaction",
+     "slack__slack_post_message",
+     "docker__run_container"
+    ],
+    "5": [
+     "slack__slack_add_reaction",
+     "slack__slack_post_message",
+     "slack__slack_get_channel_history",
+     "docker__run_container",
+     "shell__run_command"
+    ],
+    "8": [
+     "slack__slack_add_reaction",
+     "slack__slack_post_message",
+     "slack__slack_get_channel_history",
+     "slack__slack_reply_to_thread",
+     "slack__slack_search_messages",
+     "docker__run_container",
+     "shell__run_command",
+     "sentry__search_events"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Catch me up on what people said in #design today.",
+   "need": [
+    "slack__slack_get_channel_history"
+   ],
+   "loadouts": {
+    "3": [
+     "slack__slack_get_channel_history",
+     "slack__slack_get_thread_replies",
+     "sentry__search_events"
+    ],
+    "5": [
+     "slack__slack_get_channel_history",
+     "slack__slack_get_thread_replies",
+     "slack__slack_search_messages",
+     "calendar__find_free_time",
+     "calendar__create_event"
+    ],
+    "8": [
+     "slack__slack_get_channel_history",
+     "slack__slack_get_thread_replies",
+     "slack__slack_search_messages",
+     "slack__slack_reply_to_thread",
+     "slack__slack_add_reaction",
+     "calendar__find_free_time",
+     "calendar__create_event",
+     "calendar__list_events"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Who's in the Slack workspace? I need Kim's user ID.",
+   "need": [
+    "slack__slack_get_users"
+   ],
+   "loadouts": {
+    "3": [
+     "slack__slack_get_users",
+     "slack__slack_list_channels",
+     "sentry__get_issue_details"
+    ],
+    "5": [
+     "slack__slack_get_users",
+     "slack__slack_list_channels",
+     "sentry__get_issue_details",
+     "sentry__list_issues",
+     "slack__slack_get_channel_history"
+    ],
+    "8": [
+     "slack__slack_get_users",
+     "slack__slack_list_channels",
+     "sentry__get_issue_details",
+     "sentry__list_issues",
+     "slack__slack_get_channel_history",
+     "slack__slack_get_thread_replies",
+     "slack__slack_search_messages",
+     "slack__slack_post_message"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Move APP-17 to Done and leave a comment saying it shipped in 1.4.",
+   "need": [
+    "jira__jira_transition_issue",
+    "jira__jira_add_comment"
+   ],
+   "loadouts": {
+    "3": [
+     "jira__jira_add_comment",
+     "jira__jira_transition_issue",
+     "github__add_issue_comment"
+    ],
+    "5": [
+     "jira__jira_add_comment",
+     "jira__jira_transition_issue",
+     "github__add_issue_comment",
+     "github__list_issues",
+     "jira__jira_search"
+    ],
+    "8": [
+     "jira__jira_add_comment",
+     "jira__jira_transition_issue",
+     "github__add_issue_comment",
+     "github__list_issues",
+     "jira__jira_search",
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "github__merge_pull_request"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Show me every open bug assigned to me in Jira.",
+   "need": [
+    "jira__jira_search"
+   ],
+   "loadouts": {
+    "3": [
+     "jira__jira_search",
+     "jira__jira_create_issue",
+     "jira__jira_get_issue"
+    ],
+    "5": [
+     "jira__jira_search",
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "jira__jira_assign_issue",
+     "jira__jira_transition_issue"
+    ],
+    "8": [
+     "jira__jira_search",
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "jira__jira_assign_issue",
+     "jira__jira_transition_issue",
+     "jira__jira_add_comment",
+     "postgres__list_tables",
+     "postgres__query"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Read the README in the acme/widgets repo and add a note about Node 22 to it.",
+   "need": [
+    "github__get_file_contents",
+    "github__create_or_update_file"
+   ],
+   "loadouts": {
+    "3": [
+     "filesystem__read_file",
+     "filesystem__search_files",
+     "github__get_file_contents"
+    ],
+    "5": [
+     "filesystem__read_file",
+     "filesystem__search_files",
+     "github__get_file_contents",
+     "filesystem__move_file",
+     "github__create_or_update_file"
+    ],
+    "8": [
+     "filesystem__read_file",
+     "filesystem__search_files",
+     "github__get_file_contents",
+     "filesystem__move_file",
+     "github__create_or_update_file",
+     "filesystem__write_file",
+     "github__push_files",
+     "filesystem__edit_file"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Is there a repo for our old billing service somewhere on GitHub?",
+   "need": [
+    "github__search_repositories"
+   ],
+   "loadouts": {
+    "3": [
+     "github__create_or_update_file",
+     "github__list_workflow_runs",
+     "docker__restart_container"
+    ],
+    "5": [
+     "github__create_or_update_file",
+     "github__list_workflow_runs",
+     "github__get_job_logs",
+     "docker__restart_container",
+     "slack__slack_search_messages"
+    ],
+    "8": [
+     "github__create_or_update_file",
+     "github__list_workflow_runs",
+     "github__get_job_logs",
+     "github__list_issues",
+     "github__list_commits",
+     "docker__restart_container",
+     "slack__slack_search_messages",
+     "browser__browser_fill_form"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Look up what the users said about the login outage in Slack, then file a Jira bug with their reports.",
+   "need": [
+    "slack__slack_search_messages",
+    "jira__jira_create_issue"
+   ],
+   "loadouts": {
+    "3": [
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "jira__jira_search"
+    ],
+    "5": [
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "jira__jira_search",
+     "slack__slack_search_messages",
+     "slack__slack_get_users"
+    ],
+    "8": [
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "jira__jira_search",
+     "slack__slack_search_messages",
+     "slack__slack_get_users",
+     "slack__slack_get_channel_history",
+     "slack__slack_list_channels",
+     "jira__jira_transition_issue"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Ask Wei to look at the open PR for the search rewrite.",
+   "need": [
+    "github__list_pull_requests",
+    "github__request_review"
+   ],
+   "loadouts": {
+    "3": [
+     "github__request_review",
+     "github__list_pull_requests",
+     "slack__slack_search_messages"
+    ],
+    "5": [
+     "github__request_review",
+     "github__list_pull_requests",
+     "github__add_issue_comment",
+     "slack__slack_search_messages",
+     "filesystem__search_files"
+    ],
+    "8": [
+     "github__request_review",
+     "github__list_pull_requests",
+     "github__add_issue_comment",
+     "github__list_issues",
+     "github__search_repositories",
+     "slack__slack_search_messages",
+     "filesystem__search_files",
+     "browser__browser_navigate"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Find TODO comments in the codebase and turn the first one into a GitHub issue.",
+   "need": [
+    "shell__grep_code",
+    "github__create_issue"
+   ],
+   "loadouts": {
+    "3": [
+     "github__list_issues",
+     "shell__grep_code",
+     "github__get_issue"
+    ],
+    "5": [
+     "github__list_issues",
+     "shell__grep_code",
+     "github__get_issue",
+     "jira__jira_search",
+     "github__list_commits"
+    ],
+    "8": [
+     "github__list_issues",
+     "shell__grep_code",
+     "github__get_issue",
+     "jira__jira_search",
+     "github__list_commits",
+     "github__create_issue",
+     "github__search_repositories",
+     "sentry__search_events"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  }
+ ],
+ "blind3": [
+  {
+   "task": "Did anyone complain about slow page loads in #customers this week? If so, open a Jira bug.",
+   "need": [
+    "slack__slack_search_messages",
+    "jira__jira_create_issue"
+   ],
+   "loadouts": {
+    "3": [
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "jira__jira_search"
+    ],
+    "5": [
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "jira__jira_search",
+     "calendar__create_event",
+     "calendar__list_events"
+    ],
+    "8": [
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "jira__jira_search",
+     "calendar__create_event",
+     "calendar__list_events",
+     "jira__jira_transition_issue",
+     "browser__browser_navigate",
+     "jira__jira_assign_issue"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Rerun the failed deploy: find which job died and show me why.",
+   "need": [
+    "github__list_workflow_runs",
+    "github__get_job_logs"
+   ],
+   "loadouts": {
+    "3": [
+     "postgres__query",
+     "postgres__describe_table",
+     "github__get_job_logs"
+    ],
+    "5": [
+     "postgres__query",
+     "postgres__describe_table",
+     "github__get_job_logs",
+     "github__list_workflow_runs",
+     "sentry__search_events"
+    ],
+    "8": [
+     "postgres__query",
+     "postgres__describe_table",
+     "github__get_job_logs",
+     "github__list_workflow_runs",
+     "sentry__search_events",
+     "postgres__list_tables",
+     "postgres__explain_query",
+     "sentry__get_issue_details"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Kill the old staging container and start a fresh one from the latest image.",
+   "need": [
+    "docker__list_containers",
+    "docker__run_container"
+   ],
+   "loadouts": {
+    "3": [
+     "docker__run_container",
+     "docker__restart_container",
+     "filesystem__edit_file"
+    ],
+    "5": [
+     "docker__run_container",
+     "docker__restart_container",
+     "docker__list_containers",
+     "filesystem__edit_file",
+     "github__list_workflow_runs"
+    ],
+    "8": [
+     "docker__run_container",
+     "docker__restart_container",
+     "docker__list_containers",
+     "docker__container_logs",
+     "docker__build_image",
+     "filesystem__edit_file",
+     "github__list_workflow_runs",
+     "github__create_branch"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Tail the logs of the nginx container.",
+   "need": [
+    "docker__container_logs"
+   ],
+   "loadouts": {
+    "3": [
+     "docker__container_logs",
+     "docker__restart_container",
+     "github__get_job_logs"
+    ],
+    "5": [
+     "docker__container_logs",
+     "docker__restart_container",
+     "docker__list_containers",
+     "github__get_job_logs",
+     "github__list_workflow_runs"
+    ],
+    "8": [
+     "docker__container_logs",
+     "docker__restart_container",
+     "docker__list_containers",
+     "docker__run_container",
+     "github__get_job_logs",
+     "github__list_workflow_runs",
+     "filesystem__write_file",
+     "jira__jira_create_issue"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Which customers signed up in the last 30 days but never ordered?",
+   "need": [
+    "postgres__query"
+   ],
+   "loadouts": {
+    "3": [
+     "postgres__query",
+     "postgres__describe_table",
+     "jira__jira_search"
+    ],
+    "5": [
+     "postgres__query",
+     "postgres__describe_table",
+     "jira__jira_search",
+     "sentry__search_events",
+     "calendar__list_events"
+    ],
+    "8": [
+     "postgres__query",
+     "postgres__describe_table",
+     "jira__jira_search",
+     "sentry__search_events",
+     "calendar__list_events",
+     "sentry__list_issues",
+     "calendar__create_event",
+     "postgres__execute"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Add an index on orders.created_at.",
+   "need": [
+    "postgres__execute"
+   ],
+   "loadouts": {
+    "3": [
+     "postgres__describe_table",
+     "postgres__execute",
+     "filesystem__create_directory"
+    ],
+    "5": [
+     "postgres__describe_table",
+     "postgres__execute",
+     "filesystem__create_directory",
+     "github__create_or_update_file",
+     "filesystem__edit_file"
+    ],
+    "8": [
+     "postgres__describe_table",
+     "postgres__execute",
+     "filesystem__create_directory",
+     "github__create_or_update_file",
+     "filesystem__edit_file",
+     "filesystem__get_file_info",
+     "postgres__query",
+     "slack__slack_post_message"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Why is the dashboard query doing a full table scan?",
+   "need": [
+    "postgres__explain_query"
+   ],
+   "loadouts": {
+    "3": [
+     "postgres__query",
+     "postgres__execute",
+     "slack__slack_search_messages"
+    ],
+    "5": [
+     "postgres__query",
+     "postgres__execute",
+     "postgres__describe_table",
+     "slack__slack_search_messages",
+     "github__search_repositories"
+    ],
+    "8": [
+     "postgres__query",
+     "postgres__execute",
+     "postgres__describe_table",
+     "postgres__explain_query",
+     "postgres__list_tables",
+     "slack__slack_search_messages",
+     "github__search_repositories"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Put a 30 minute focus block on my calendar tomorrow morning.",
+   "need": [
+    "calendar__create_event"
+   ],
+   "loadouts": {
+    "3": [
+     "calendar__update_event",
+     "calendar__list_events",
+     "calendar__create_event"
+    ],
+    "5": [
+     "calendar__update_event",
+     "calendar__list_events",
+     "calendar__create_event",
+     "calendar__find_free_time",
+     "calendar__delete_event"
+    ],
+    "8": [
+     "calendar__update_event",
+     "calendar__list_events",
+     "calendar__create_event",
+     "calendar__find_free_time",
+     "calendar__delete_event"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Move Thursday's standup to 10am.",
+   "need": [
+    "calendar__list_events",
+    "calendar__update_event"
+   ],
+   "loadouts": {
+    "3": [
+     "calendar__update_event",
+     "calendar__list_events",
+     "filesystem__move_file"
+    ],
+    "5": [
+     "calendar__update_event",
+     "calendar__list_events",
+     "calendar__create_event",
+     "filesystem__move_file",
+     "jira__jira_transition_issue"
+    ],
+    "8": [
+     "calendar__update_event",
+     "calendar__list_events",
+     "calendar__create_event",
+     "filesystem__move_file",
+     "calendar__find_free_time",
+     "jira__jira_transition_issue",
+     "jira__jira_search",
+     "calendar__delete_event"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Do I have anything on Saturday?",
+   "need": [
+    "calendar__list_events"
+   ],
+   "loadouts": {
+    "3": [
+     "calendar__create_event",
+     "calendar__list_events",
+     "filesystem__search_files"
+    ],
+    "5": [
+     "calendar__create_event",
+     "calendar__list_events",
+     "filesystem__search_files",
+     "docker__list_containers",
+     "github__search_repositories"
+    ],
+    "8": [
+     "calendar__create_event",
+     "calendar__list_events",
+     "filesystem__search_files",
+     "docker__list_containers",
+     "github__search_repositories"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Go to news.ycombinator.com and tell me the top story.",
+   "need": [
+    "browser__browser_navigate",
+    "browser__browser_snapshot"
+   ],
+   "loadouts": {
+    "3": [
+     "browser__browser_navigate",
+     "browser__browser_click",
+     "shell__run_command"
+    ],
+    "5": [
+     "browser__browser_navigate",
+     "browser__browser_click",
+     "browser__browser_snapshot",
+     "shell__run_command",
+     "filesystem__edit_file"
+    ],
+    "8": [
+     "browser__browser_navigate",
+     "browser__browser_click",
+     "browser__browser_snapshot",
+     "shell__run_command",
+     "filesystem__edit_file",
+     "filesystem__read_file",
+     "github__push_files",
+     "jira__jira_create_issue"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Fill in the contact form on example.org with my name and a short message, then submit it.",
+   "need": [
+    "browser__browser_navigate",
+    "browser__browser_fill_form",
+    "browser__browser_click"
+   ],
+   "loadouts": {
+    "3": [
+     "browser__browser_navigate",
+     "browser__browser_click",
+     "github__create_issue"
+    ],
+    "5": [
+     "browser__browser_navigate",
+     "browser__browser_click",
+     "browser__browser_snapshot",
+     "github__create_issue",
+     "github__create_pull_request"
+    ],
+    "8": [
+     "browser__browser_navigate",
+     "browser__browser_click",
+     "browser__browser_snapshot",
+     "browser__browser_fill_form",
+     "github__create_issue",
+     "browser__browser_type",
+     "github__create_pull_request",
+     "github__create_or_update_file"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Rename notes.txt to meeting-notes.txt.",
+   "need": [
+    "filesystem__move_file"
+   ],
+   "loadouts": {
+    "3": [
+     "filesystem__move_file",
+     "filesystem__write_file",
+     "github__push_files"
+    ],
+    "5": [
+     "filesystem__move_file",
+     "filesystem__write_file",
+     "filesystem__read_file",
+     "github__push_files",
+     "calendar__update_event"
+    ],
+    "8": [
+     "filesystem__move_file",
+     "filesystem__write_file",
+     "filesystem__read_file",
+     "filesystem__edit_file",
+     "github__push_files",
+     "calendar__update_event",
+     "calendar__list_events",
+     "calendar__delete_event"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Fix the typo 'recieve' in docs/intro.md.",
+   "need": [
+    "filesystem__edit_file"
+   ],
+   "loadouts": {
+    "3": [
+     "filesystem__edit_file",
+     "github__create_or_update_file",
+     "filesystem__write_file"
+    ],
+    "5": [
+     "filesystem__edit_file",
+     "github__create_or_update_file",
+     "filesystem__write_file",
+     "filesystem__read_file",
+     "github__get_file_contents"
+    ],
+    "8": [
+     "filesystem__edit_file",
+     "github__create_or_update_file",
+     "filesystem__write_file",
+     "filesystem__read_file",
+     "filesystem__move_file",
+     "github__get_file_contents",
+     "github__push_files",
+     "filesystem__create_directory"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Make a new folder called fixtures inside tests.",
+   "need": [
+    "filesystem__create_directory"
+   ],
+   "loadouts": {
+    "3": [
+     "shell__run_command",
+     "shell__grep_code",
+     "filesystem__create_directory"
+    ],
+    "5": [
+     "shell__run_command",
+     "shell__grep_code",
+     "filesystem__create_directory",
+     "filesystem__search_files",
+     "filesystem__write_file"
+    ],
+    "8": [
+     "shell__run_command",
+     "shell__grep_code",
+     "filesystem__create_directory",
+     "filesystem__search_files",
+     "filesystem__write_file",
+     "filesystem__list_directory",
+     "github__push_files",
+     "docker__build_image"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Find every place we import lodash.",
+   "need": [
+    "shell__grep_code"
+   ],
+   "loadouts": {
+    "3": [
+     "shell__grep_code",
+     "jira__jira_search",
+     "slack__slack_search_messages"
+    ],
+    "5": [
+     "shell__grep_code",
+     "jira__jira_search",
+     "slack__slack_search_messages",
+     "filesystem__search_files",
+     "slack__slack_list_channels"
+    ],
+    "8": [
+     "shell__grep_code",
+     "jira__jira_search",
+     "slack__slack_search_messages",
+     "filesystem__search_files",
+     "slack__slack_list_channels",
+     "github__search_repositories",
+     "sentry__search_events",
+     "postgres__list_tables"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Run the test suite with pytest and tell me what fails.",
+   "need": [
+    "shell__run_command"
+   ],
+   "loadouts": {
+    "3": [
+     "shell__run_command",
+     "postgres__query",
+     "github__list_workflow_runs"
+    ],
+    "5": [
+     "shell__run_command",
+     "postgres__query",
+     "github__list_workflow_runs",
+     "filesystem__read_file",
+     "docker__run_container"
+    ],
+    "8": [
+     "shell__run_command",
+     "postgres__query",
+     "github__list_workflow_runs",
+     "filesystem__read_file",
+     "docker__run_container",
+     "sentry__resolve_issue",
+     "sentry__list_issues",
+     "github__get_job_logs"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Who opened issue 45 on GitHub, and what did they say?",
+   "need": [
+    "github__get_issue"
+   ],
+   "loadouts": {
+    "3": [
+     "github__get_issue",
+     "slack__slack_get_channel_history",
+     "slack__slack_list_channels"
+    ],
+    "5": [
+     "github__get_issue",
+     "slack__slack_get_channel_history",
+     "slack__slack_list_channels",
+     "github__create_issue",
+     "github__list_issues"
+    ],
+    "8": [
+     "github__get_issue",
+     "slack__slack_get_channel_history",
+     "slack__slack_list_channels",
+     "github__create_issue",
+     "github__list_issues",
+     "slack__slack_post_message",
+     "github__add_issue_comment",
+     "slack__slack_get_thread_replies"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Leave a comment on issue 45 saying we're on it.",
+   "need": [
+    "github__add_issue_comment"
+   ],
+   "loadouts": {
+    "3": [
+     "github__add_issue_comment",
+     "github__get_issue",
+     "jira__jira_add_comment"
+    ],
+    "5": [
+     "github__add_issue_comment",
+     "github__get_issue",
+     "github__create_issue",
+     "jira__jira_add_comment",
+     "jira__jira_search"
+    ],
+    "8": [
+     "github__add_issue_comment",
+     "github__get_issue",
+     "github__create_issue",
+     "github__list_issues",
+     "github__request_review",
+     "jira__jira_add_comment",
+     "jira__jira_search",
+     "slack__slack_get_thread_replies"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "List the last ten commits on main.",
+   "need": [
+    "github__list_commits"
+   ],
+   "loadouts": {
+    "3": [
+     "github__list_commits",
+     "github__list_workflow_runs",
+     "postgres__list_tables"
+    ],
+    "5": [
+     "github__list_commits",
+     "github__list_workflow_runs",
+     "github__push_files",
+     "postgres__list_tables",
+     "sentry__list_issues"
+    ],
+    "8": [
+     "github__list_commits",
+     "github__list_workflow_runs",
+     "github__push_files",
+     "github__merge_pull_request",
+     "github__list_pull_requests",
+     "postgres__list_tables",
+     "sentry__list_issues",
+     "jira__jira_search"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Push the three updated config files to the release branch in one commit.",
+   "need": [
+    "github__push_files"
+   ],
+   "loadouts": {
+    "3": [
+     "github__push_files",
+     "github__create_or_update_file",
+     "filesystem__write_file"
+    ],
+    "5": [
+     "github__push_files",
+     "github__create_or_update_file",
+     "github__list_commits",
+     "filesystem__write_file",
+     "filesystem__edit_file"
+    ],
+    "8": [
+     "github__push_files",
+     "github__create_or_update_file",
+     "github__list_commits",
+     "github__create_pull_request",
+     "github__merge_pull_request",
+     "filesystem__write_file",
+     "filesystem__edit_file",
+     "filesystem__get_file_info"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Tell the team in #general that the office wifi is down.",
+   "need": [
+    "slack__slack_post_message"
+   ],
+   "loadouts": {
+    "3": [
+     "slack__slack_post_message",
+     "slack__slack_get_channel_history",
+     "postgres__describe_table"
+    ],
+    "5": [
+     "slack__slack_post_message",
+     "slack__slack_get_channel_history",
+     "slack__slack_get_thread_replies",
+     "postgres__describe_table",
+     "jira__jira_add_comment"
+    ],
+    "8": [
+     "slack__slack_post_message",
+     "slack__slack_get_channel_history",
+     "slack__slack_get_thread_replies",
+     "slack__slack_search_messages",
+     "slack__slack_add_reaction",
+     "postgres__describe_table",
+     "jira__jira_add_comment",
+     "jira__jira_get_issue"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "What did Raj say in the thread about the Q3 roadmap?",
+   "need": [
+    "slack__slack_search_messages",
+    "slack__slack_get_thread_replies"
+   ],
+   "loadouts": {
+    "3": [
+     "slack__slack_get_thread_replies",
+     "slack__slack_list_channels",
+     "github__add_issue_comment"
+    ],
+    "5": [
+     "slack__slack_get_thread_replies",
+     "slack__slack_list_channels",
+     "slack__slack_search_messages",
+     "github__add_issue_comment",
+     "github__list_issues"
+    ],
+    "8": [
+     "slack__slack_get_thread_replies",
+     "slack__slack_list_channels",
+     "slack__slack_search_messages",
+     "slack__slack_reply_to_thread",
+     "slack__slack_get_channel_history",
+     "github__add_issue_comment",
+     "github__list_issues",
+     "jira__jira_add_comment"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "React with an eyes emoji to the latest message in #incidents.",
+   "need": [
+    "slack__slack_get_channel_history",
+    "slack__slack_add_reaction"
+   ],
+   "loadouts": {
+    "3": [
+     "slack__slack_add_reaction",
+     "slack__slack_get_channel_history",
+     "github__search_repositories"
+    ],
+    "5": [
+     "slack__slack_add_reaction",
+     "slack__slack_get_channel_history",
+     "slack__slack_post_message",
+     "github__search_repositories",
+     "github__create_or_update_file"
+    ],
+    "8": [
+     "slack__slack_add_reaction",
+     "slack__slack_get_channel_history",
+     "slack__slack_post_message",
+     "slack__slack_get_thread_replies",
+     "slack__slack_search_messages",
+     "github__search_repositories",
+     "github__create_or_update_file",
+     "sentry__get_issue_details"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Assign PAY-310 to Lina.",
+   "need": [
+    "jira__jira_assign_issue"
+   ],
+   "loadouts": {
+    "3": [
+     "jira__jira_assign_issue",
+     "jira__jira_get_issue",
+     "browser__browser_take_screenshot"
+    ],
+    "5": [
+     "jira__jira_assign_issue",
+     "jira__jira_get_issue",
+     "jira__jira_search",
+     "browser__browser_take_screenshot"
+    ],
+    "8": [
+     "jira__jira_assign_issue",
+     "jira__jira_get_issue",
+     "jira__jira_search",
+     "browser__browser_take_screenshot"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "What's the status of ticket OPS-7?",
+   "need": [
+    "jira__jira_get_issue"
+   ],
+   "loadouts": {
+    "3": [
+     "jira__jira_transition_issue",
+     "jira__jira_assign_issue",
+     "github__add_issue_comment"
+    ],
+    "5": [
+     "jira__jira_transition_issue",
+     "jira__jira_assign_issue",
+     "jira__jira_add_comment",
+     "github__add_issue_comment",
+     "github__get_issue"
+    ],
+    "8": [
+     "jira__jira_transition_issue",
+     "jira__jira_assign_issue",
+     "jira__jira_add_comment",
+     "jira__jira_get_issue",
+     "jira__jira_create_issue",
+     "github__add_issue_comment",
+     "github__get_issue",
+     "github__create_issue"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Close the Sentry issue for the timeout error, it's fixed now.",
+   "need": [
+    "sentry__search_events",
+    "sentry__resolve_issue"
+   ],
+   "loadouts": {
+    "3": [
+     "sentry__resolve_issue",
+     "sentry__list_issues",
+     "sentry__search_events"
+    ],
+    "5": [
+     "sentry__resolve_issue",
+     "sentry__list_issues",
+     "sentry__search_events",
+     "github__create_pull_request",
+     "sentry__get_issue_details"
+    ],
+    "8": [
+     "sentry__resolve_issue",
+     "sentry__list_issues",
+     "sentry__search_events",
+     "github__create_pull_request",
+     "sentry__get_issue_details",
+     "postgres__execute",
+     "github__create_branch",
+     "github__create_or_update_file"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "How often has the payment-declined error happened since Monday?",
+   "need": [
+    "sentry__search_events"
+   ],
+   "loadouts": {
+    "3": [
+     "sentry__search_events",
+     "sentry__list_issues",
+     "calendar__list_events"
+    ],
+    "5": [
+     "sentry__search_events",
+     "sentry__list_issues",
+     "sentry__get_issue_details",
+     "calendar__list_events",
+     "calendar__create_event"
+    ],
+    "8": [
+     "sentry__search_events",
+     "sentry__list_issues",
+     "sentry__get_issue_details",
+     "sentry__resolve_issue",
+     "calendar__list_events",
+     "calendar__create_event",
+     "shell__run_command",
+     "docker__restart_container"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Check the newest Sentry errors and post a summary to #oncall.",
+   "need": [
+    "sentry__list_issues",
+    "slack__slack_post_message"
+   ],
+   "loadouts": {
+    "3": [
+     "sentry__list_issues",
+     "slack__slack_post_message",
+     "sentry__resolve_issue"
+    ],
+    "5": [
+     "sentry__list_issues",
+     "slack__slack_post_message",
+     "sentry__resolve_issue",
+     "slack__slack_get_channel_history",
+     "sentry__get_issue_details"
+    ],
+    "8": [
+     "sentry__list_issues",
+     "slack__slack_post_message",
+     "sentry__resolve_issue",
+     "slack__slack_get_channel_history",
+     "sentry__get_issue_details",
+     "slack__slack_add_reaction",
+     "sentry__search_events",
+     "slack__slack_get_thread_replies"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Build the api image, run it, and check its logs for errors.",
+   "need": [
+    "docker__build_image",
+    "docker__run_container",
+    "docker__container_logs"
+   ],
+   "loadouts": {
+    "3": [
+     "docker__build_image",
+     "shell__run_command",
+     "sentry__list_issues"
+    ],
+    "5": [
+     "docker__build_image",
+     "shell__run_command",
+     "sentry__list_issues",
+     "docker__run_container",
+     "github__list_workflow_runs"
+    ],
+    "8": [
+     "docker__build_image",
+     "shell__run_command",
+     "sentry__list_issues",
+     "docker__run_container",
+     "github__list_workflow_runs",
+     "sentry__resolve_issue",
+     "docker__container_logs",
+     "docker__restart_container"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  }
+ ],
+ "blind4": [
+  {
+   "task": "Open the status page at status.example.com and tell me if anything is down.",
+   "need": [
+    "browser__browser_navigate",
+    "browser__browser_snapshot"
+   ],
+   "loadouts": {
+    "3": [
+     "browser__browser_navigate",
+     "browser__browser_snapshot",
+     "docker__list_containers"
+    ],
+    "5": [
+     "browser__browser_navigate",
+     "browser__browser_snapshot",
+     "docker__list_containers",
+     "github__get_file_contents",
+     "postgres__describe_table"
+    ],
+    "8": [
+     "browser__browser_navigate",
+     "browser__browser_snapshot",
+     "docker__list_containers",
+     "github__get_file_contents",
+     "postgres__describe_table",
+     "github__get_issue",
+     "github__list_issues",
+     "github__list_workflow_runs"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Check what the signup page says about pricing.",
+   "need": [
+    "browser__browser_navigate",
+    "browser__browser_snapshot"
+   ],
+   "loadouts": {
+    "3": [
+     "browser__browser_navigate",
+     "postgres__execute",
+     "github__list_workflow_runs"
+    ],
+    "5": [
+     "browser__browser_navigate",
+     "postgres__execute",
+     "github__list_workflow_runs",
+     "jira__jira_create_issue",
+     "jira__jira_get_issue"
+    ],
+    "8": [
+     "browser__browser_navigate",
+     "postgres__execute",
+     "github__list_workflow_runs",
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "jira__jira_search",
+     "browser__browser_click",
+     "browser__browser_snapshot"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Type 'hello' into the search box on the docs site and press the search button.",
+   "need": [
+    "browser__browser_navigate",
+    "browser__browser_type",
+    "browser__browser_click"
+   ],
+   "loadouts": {
+    "3": [
+     "browser__browser_type",
+     "browser__browser_snapshot",
+     "jira__jira_create_issue"
+    ],
+    "5": [
+     "browser__browser_type",
+     "browser__browser_snapshot",
+     "browser__browser_click",
+     "jira__jira_create_issue",
+     "jira__jira_get_issue"
+    ],
+    "8": [
+     "browser__browser_type",
+     "browser__browser_snapshot",
+     "browser__browser_click",
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "jira__jira_search",
+     "slack__slack_search_messages",
+     "github__search_repositories"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Show me the last 50 lines of the worker container's output.",
+   "need": [
+    "docker__container_logs"
+   ],
+   "loadouts": {
+    "3": [
+     "docker__container_logs",
+     "docker__restart_container",
+     "postgres__query"
+    ],
+    "5": [
+     "docker__container_logs",
+     "docker__restart_container",
+     "docker__run_container",
+     "postgres__query",
+     "postgres__explain_query"
+    ],
+    "8": [
+     "docker__container_logs",
+     "docker__restart_container",
+     "docker__run_container",
+     "docker__list_containers",
+     "postgres__query",
+     "postgres__explain_query",
+     "slack__slack_get_channel_history",
+     "slack__slack_list_channels"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Bounce the api container.",
+   "need": [
+    "docker__restart_container"
+   ],
+   "loadouts": {
+    "3": [
+     "docker__restart_container",
+     "docker__container_logs",
+     "browser__browser_navigate"
+    ],
+    "5": [
+     "docker__restart_container",
+     "docker__container_logs",
+     "docker__list_containers",
+     "browser__browser_navigate",
+     "sentry__search_events"
+    ],
+    "8": [
+     "docker__restart_container",
+     "docker__container_logs",
+     "docker__list_containers",
+     "docker__run_container",
+     "docker__build_image",
+     "browser__browser_navigate",
+     "sentry__search_events",
+     "slack__slack_search_messages"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "What's the average order value this month?",
+   "need": [
+    "postgres__query"
+   ],
+   "loadouts": {
+    "3": [
+     "postgres__query",
+     "postgres__execute",
+     "github__list_commits"
+    ],
+    "5": [
+     "postgres__query",
+     "postgres__execute",
+     "github__list_commits",
+     "postgres__describe_table",
+     "calendar__list_events"
+    ],
+    "8": [
+     "postgres__query",
+     "postgres__execute",
+     "github__list_commits",
+     "postgres__describe_table",
+     "calendar__list_events",
+     "github__list_pull_requests",
+     "slack__slack_post_message",
+     "slack__slack_list_channels"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Rename the column email_addr to email in the users table.",
+   "need": [
+    "postgres__execute"
+   ],
+   "loadouts": {
+    "3": [
+     "postgres__execute",
+     "postgres__query",
+     "filesystem__move_file"
+    ],
+    "5": [
+     "postgres__execute",
+     "postgres__query",
+     "postgres__describe_table",
+     "filesystem__move_file",
+     "filesystem__write_file"
+    ],
+    "8": [
+     "postgres__execute",
+     "postgres__query",
+     "postgres__describe_table",
+     "postgres__list_tables",
+     "filesystem__move_file"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Which tables reference the accounts table? Describe accounts first.",
+   "need": [
+    "postgres__describe_table"
+   ],
+   "loadouts": {
+    "3": [
+     "postgres__describe_table",
+     "postgres__query",
+     "sentry__list_issues"
+    ],
+    "5": [
+     "postgres__describe_table",
+     "postgres__query",
+     "sentry__list_issues",
+     "postgres__execute",
+     "browser__browser_type"
+    ],
+    "8": [
+     "postgres__describe_table",
+     "postgres__query",
+     "sentry__list_issues",
+     "postgres__execute",
+     "browser__browser_type",
+     "browser__browser_snapshot",
+     "postgres__list_tables"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Free up an hour on Wednesday afternoon by pushing my 2pm to Thursday.",
+   "need": [
+    "calendar__list_events",
+    "calendar__update_event"
+   ],
+   "loadouts": {
+    "3": [
+     "calendar__create_event",
+     "calendar__list_events",
+     "github__push_files"
+    ],
+    "5": [
+     "calendar__create_event",
+     "calendar__list_events",
+     "calendar__find_free_time",
+     "github__push_files",
+     "sentry__search_events"
+    ],
+    "8": [
+     "calendar__create_event",
+     "calendar__list_events",
+     "calendar__find_free_time",
+     "calendar__update_event",
+     "calendar__delete_event",
+     "github__push_files",
+     "sentry__search_events",
+     "slack__slack_get_channel_history"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Set up a lunch with Maya next Tuesday at noon.",
+   "need": [
+    "calendar__create_event"
+   ],
+   "loadouts": {
+    "3": [
+     "calendar__create_event",
+     "calendar__update_event",
+     "github__create_branch"
+    ],
+    "5": [
+     "calendar__create_event",
+     "calendar__update_event",
+     "calendar__list_events",
+     "github__create_branch",
+     "github__search_repositories"
+    ],
+    "8": [
+     "calendar__create_event",
+     "calendar__update_event",
+     "calendar__list_events",
+     "calendar__find_free_time",
+     "calendar__delete_event",
+     "github__create_branch",
+     "github__search_repositories",
+     "jira__jira_transition_issue"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Copy the contents of template.html into index.html.",
+   "need": [
+    "filesystem__read_file",
+    "filesystem__write_file"
+   ],
+   "loadouts": {
+    "3": [
+     "github__get_file_contents",
+     "filesystem__write_file",
+     "filesystem__read_file"
+    ],
+    "5": [
+     "github__get_file_contents",
+     "filesystem__write_file",
+     "filesystem__read_file",
+     "github__create_or_update_file",
+     "postgres__describe_table"
+    ],
+    "8": [
+     "github__get_file_contents",
+     "filesystem__write_file",
+     "filesystem__read_file",
+     "github__create_or_update_file",
+     "postgres__describe_table",
+     "github__search_repositories",
+     "docker__run_container",
+     "filesystem__list_directory"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Is there a file called secrets.json anywhere in the repo folder?",
+   "need": [
+    "filesystem__search_files"
+   ],
+   "loadouts": {
+    "3": [
+     "filesystem__search_files",
+     "github__get_file_contents",
+     "filesystem__write_file"
+    ],
+    "5": [
+     "filesystem__search_files",
+     "github__get_file_contents",
+     "filesystem__write_file",
+     "filesystem__create_directory",
+     "github__push_files"
+    ],
+    "8": [
+     "filesystem__search_files",
+     "github__get_file_contents",
+     "filesystem__write_file",
+     "filesystem__create_directory",
+     "github__push_files",
+     "docker__build_image",
+     "filesystem__list_directory",
+     "filesystem__move_file"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Who last touched the payments module? Show me recent commits.",
+   "need": [
+    "github__list_commits"
+   ],
+   "loadouts": {
+    "3": [
+     "github__list_commits",
+     "sentry__search_events",
+     "github__create_or_update_file"
+    ],
+    "5": [
+     "github__list_commits",
+     "sentry__search_events",
+     "github__create_or_update_file",
+     "github__list_workflow_runs",
+     "docker__restart_container"
+    ],
+    "8": [
+     "github__list_commits",
+     "sentry__search_events",
+     "github__create_or_update_file",
+     "github__list_workflow_runs",
+     "docker__restart_container",
+     "github__get_file_contents",
+     "github__merge_pull_request",
+     "postgres__query"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Open a PR from feature/login into main titled 'Login page'.",
+   "need": [
+    "github__create_pull_request"
+   ],
+   "loadouts": {
+    "3": [
+     "github__get_file_contents",
+     "github__create_pull_request",
+     "browser__browser_navigate"
+    ],
+    "5": [
+     "github__get_file_contents",
+     "github__create_pull_request",
+     "browser__browser_navigate",
+     "filesystem__edit_file",
+     "github__merge_pull_request"
+    ],
+    "8": [
+     "github__get_file_contents",
+     "github__create_pull_request",
+     "browser__browser_navigate",
+     "filesystem__edit_file",
+     "github__merge_pull_request",
+     "github__list_pull_requests",
+     "github__create_or_update_file",
+     "browser__browser_type"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Merge the approved PR 301.",
+   "need": [
+    "github__merge_pull_request"
+   ],
+   "loadouts": {
+    "3": [
+     "github__merge_pull_request",
+     "github__request_review",
+     "slack__slack_post_message"
+    ],
+    "5": [
+     "github__merge_pull_request",
+     "github__request_review",
+     "github__get_pull_request_diff",
+     "slack__slack_post_message",
+     "sentry__get_issue_details"
+    ],
+    "8": [
+     "github__merge_pull_request",
+     "github__request_review",
+     "github__get_pull_request_diff",
+     "github__create_pull_request",
+     "github__add_issue_comment",
+     "slack__slack_post_message",
+     "sentry__get_issue_details",
+     "jira__jira_create_issue"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Let #design know the new mockups are in Figma.",
+   "need": [
+    "slack__slack_post_message"
+   ],
+   "loadouts": {
+    "3": [
+     "slack__slack_get_thread_replies",
+     "slack__slack_search_messages",
+     "github__push_files"
+    ],
+    "5": [
+     "slack__slack_get_thread_replies",
+     "slack__slack_search_messages",
+     "slack__slack_post_message",
+     "github__push_files",
+     "filesystem__create_directory"
+    ],
+    "8": [
+     "slack__slack_get_thread_replies",
+     "slack__slack_search_messages",
+     "slack__slack_post_message",
+     "slack__slack_get_users",
+     "github__push_files",
+     "filesystem__create_directory",
+     "github__create_branch",
+     "docker__run_container"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Find the message where Omar shared the API key rotation plan.",
+   "need": [
+    "slack__slack_search_messages"
+   ],
+   "loadouts": {
+    "3": [
+     "slack__slack_search_messages",
+     "postgres__explain_query",
+     "shell__grep_code"
+    ],
+    "5": [
+     "slack__slack_search_messages",
+     "postgres__explain_query",
+     "shell__grep_code",
+     "calendar__find_free_time",
+     "github__create_or_update_file"
+    ],
+    "8": [
+     "slack__slack_search_messages",
+     "postgres__explain_query",
+     "shell__grep_code",
+     "calendar__find_free_time",
+     "github__create_or_update_file",
+     "sentry__search_events",
+     "jira__jira_search",
+     "jira__jira_add_comment"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Create a Jira story for dark mode and assign it to Ken.",
+   "need": [
+    "jira__jira_create_issue",
+    "jira__jira_assign_issue"
+   ],
+   "loadouts": {
+    "3": [
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "jira__jira_search"
+    ],
+    "5": [
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "jira__jira_search",
+     "jira__jira_assign_issue",
+     "jira__jira_transition_issue"
+    ],
+    "8": [
+     "jira__jira_create_issue",
+     "jira__jira_get_issue",
+     "jira__jira_search",
+     "jira__jira_assign_issue",
+     "jira__jira_transition_issue",
+     "jira__jira_add_comment",
+     "github__request_review",
+     "github__list_pull_requests"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "What's the worst unresolved error in Sentry right now? Give me its stack trace.",
+   "need": [
+    "sentry__list_issues",
+    "sentry__get_issue_details"
+   ],
+   "loadouts": {
+    "3": [
+     "sentry__get_issue_details",
+     "sentry__list_issues",
+     "sentry__search_events"
+    ],
+    "5": [
+     "sentry__get_issue_details",
+     "sentry__list_issues",
+     "sentry__search_events",
+     "github__get_issue",
+     "github__list_issues"
+    ],
+    "8": [
+     "sentry__get_issue_details",
+     "sentry__list_issues",
+     "sentry__search_events",
+     "github__get_issue",
+     "github__list_issues",
+     "browser__browser_snapshot",
+     "sentry__resolve_issue",
+     "filesystem__read_file"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "Grep the code for 'FIXME' and post the count in #eng.",
+   "need": [
+    "shell__grep_code",
+    "slack__slack_post_message"
+   ],
+   "loadouts": {
+    "3": [
+     "shell__grep_code",
+     "slack__slack_post_message",
+     "shell__run_command"
+    ],
+    "5": [
+     "shell__grep_code",
+     "slack__slack_post_message",
+     "shell__run_command",
+     "slack__slack_get_channel_history",
+     "browser__browser_type"
+    ],
+    "8": [
+     "shell__grep_code",
+     "slack__slack_post_message",
+     "shell__run_command",
+     "slack__slack_get_channel_history",
+     "browser__browser_type",
+     "browser__browser_snapshot",
+     "slack__slack_add_reaction",
+     "github__list_commits"
+    ]
+   },
+   "affected": {
+    "3": {},
+    "5": {},
+    "8": {}
+   }
+  }
+ ],
+ "real": [
+  {
+   "task": "read my notes file and remember who the budget owner is",
+   "groups": [
+    [
+     "filesystem__read_text_file",
+     "filesystem__read_file"
+    ],
+    [
+     "memory__create_entities",
+     "memory__add_observations"
+    ]
+   ],
+   "loadouts": {
+    "5": [
+     "deepwiki__read_wiki_contents",
+     "deepwiki__read_wiki_structure",
+     "filesystem__read_file",
+     "filesystem__read_multiple_files",
+     "filesystem__read_media_file"
+    ],
+    "8": [
+     "deepwiki__read_wiki_contents",
+     "deepwiki__read_wiki_structure",
+     "filesystem__read_file",
+     "filesystem__read_multiple_files",
+     "filesystem__read_media_file",
+     "filesystem__read_text_file",
+     "filesystem__get_file_info",
+     "memory__read_graph"
+    ]
+   },
+   "affected": {
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "what are total sales by product in the shop database",
+   "groups": [
+    [
+     "sqlite__read_query"
+    ],
+    [
+     "sqlite__list_tables",
+     "sqlite__describe_table"
+    ]
+   ],
+   "loadouts": {
+    "5": [
+     "sqlite__read_query",
+     "sqlite__write_query",
+     "sqlite__create_table",
+     "thinking__sequentialthinking",
+     "memory__search_nodes"
+    ],
+    "8": [
+     "sqlite__read_query",
+     "sqlite__write_query",
+     "sqlite__create_table",
+     "sqlite__list_tables",
+     "thinking__sequentialthinking",
+     "memory__search_nodes",
+     "git__git_log",
+     "git__git_diff_summary"
+    ]
+   },
+   "affected": {
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "show the recent git history and whether the working tree is clean",
+   "groups": [
+    [
+     "git__git_log"
+    ],
+    [
+     "git__git_status"
+    ]
+   ],
+   "loadouts": {
+    "5": [
+     "git__git_status",
+     "git__git_diff_summary",
+     "git__git_diff",
+     "git__git_show",
+     "git__git_branch"
+    ],
+    "8": [
+     "git__git_status",
+     "git__git_diff_summary",
+     "git__git_diff",
+     "git__git_show",
+     "git__git_branch",
+     "git__git_diff_unstaged",
+     "filesystem__directory_tree",
+     "git__git_merge"
+    ]
+   },
+   "affected": {
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "fetch https://example.com and save a summary to a file",
+   "groups": [
+    [
+     "fetch__fetch"
+    ],
+    [
+     "filesystem__write_file",
+     "filesystem__edit_file"
+    ]
+   ],
+   "loadouts": {
+    "5": [
+     "fetch__fetch",
+     "git__git_diff_summary",
+     "git__git_remote",
+     "filesystem__read_file",
+     "filesystem__write_file"
+    ],
+    "8": [
+     "fetch__fetch",
+     "git__git_diff_summary",
+     "git__git_remote",
+     "filesystem__read_file",
+     "filesystem__write_file",
+     "filesystem__read_multiple_files",
+     "filesystem__read_text_file",
+     "filesystem__read_media_file"
+    ]
+   },
+   "affected": {
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "what time is it in London and Tokyo right now",
+   "groups": [
+    [
+     "time__get_current_time"
+    ]
+   ],
+   "loadouts": {
+    "5": [
+     "time__convert_time",
+     "time__get_current_time",
+     "time__get_time_ago",
+     "filesystem__get_file_info",
+     "git__git_log"
+    ],
+    "8": [
+     "time__convert_time",
+     "time__get_current_time",
+     "time__get_time_ago",
+     "filesystem__get_file_info",
+     "git__git_log"
+    ]
+   },
+   "affected": {
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "find files mentioning budget and show me the matching lines",
+   "groups": [
+    [
+     "filesystem__search_files"
+    ],
+    [
+     "filesystem__read_text_file",
+     "filesystem__read_file"
+    ]
+   ],
+   "loadouts": {
+    "5": [
+     "git__git_diff_summary",
+     "filesystem__search_files",
+     "git__git_diff_staged",
+     "git__git_show",
+     "filesystem__list_directory"
+    ],
+    "8": [
+     "git__git_diff_summary",
+     "filesystem__search_files",
+     "git__git_diff_staged",
+     "git__git_show",
+     "filesystem__list_directory",
+     "git__git_diff_unstaged",
+     "filesystem__list_directory_with_sizes",
+     "git__git_diff"
+    ]
+   },
+   "affected": {
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "create a new branch called feature-x and switch to it",
+   "groups": [
+    [
+     "git__git_create_branch"
+    ],
+    [
+     "git__git_checkout"
+    ]
+   ],
+   "loadouts": {
+    "5": [
+     "git__git_create_branch",
+     "git__git_checkout",
+     "git__git_diff",
+     "memory__create_entities",
+     "sqlite__create_table"
+    ],
+    "8": [
+     "git__git_create_branch",
+     "git__git_checkout",
+     "git__git_diff",
+     "git__git_diff_summary",
+     "git__git_branch",
+     "memory__create_entities",
+     "sqlite__create_table",
+     "memory__create_relations"
+    ]
+   },
+   "affected": {
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "what do you remember about Sam",
+   "groups": [
+    [
+     "memory__search_nodes",
+     "memory__open_nodes",
+     "memory__read_graph"
+    ]
+   ],
+   "loadouts": {
+    "5": [
+     "git__git_remote",
+     "time__get_time_ago",
+     "thinking__sequentialthinking",
+     "filesystem__move_file",
+     "memory__read_graph"
+    ],
+    "8": [
+     "git__git_remote",
+     "time__get_time_ago",
+     "thinking__sequentialthinking",
+     "filesystem__move_file",
+     "memory__read_graph",
+     "deepwiki__ask_wiki_question",
+     "sqlite__append_insight",
+     "fetch__fetch"
+    ]
+   },
+   "affected": {
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "how does facebook/react handle hooks internally, check the docs",
+   "groups": [
+    [
+     "deepwiki__ask_wiki_question",
+     "deepwiki__read_wiki_contents"
+    ]
+   ],
+   "loadouts": {
+    "5": [
+     "filesystem__write_file",
+     "git__git_status",
+     "filesystem__read_text_file",
+     "sqlite__list_tables",
+     "filesystem__list_directory"
+    ],
+    "8": [
+     "filesystem__write_file",
+     "git__git_status",
+     "filesystem__read_text_file",
+     "sqlite__list_tables",
+     "filesystem__list_directory",
+     "deepwiki__read_wiki_contents",
+     "filesystem__list_allowed_directories",
+     "filesystem__list_directory_with_sizes"
+    ]
+   },
+   "affected": {
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "think through whether to migrate the database step by step",
+   "groups": [
+    [
+     "thinking__sequentialthinking"
+    ]
+   ],
+   "loadouts": {
+    "5": [
+     "thinking__sequentialthinking",
+     "sqlite__read_query",
+     "sqlite__write_query",
+     "sqlite__list_tables",
+     "git__git_branch"
+    ],
+    "8": [
+     "thinking__sequentialthinking",
+     "sqlite__read_query",
+     "sqlite__write_query",
+     "sqlite__list_tables",
+     "sqlite__create_table",
+     "git__git_branch"
+    ]
+   },
+   "affected": {
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "list everything in my folder with sizes and modification dates",
+   "groups": [
+    [
+     "filesystem__list_directory_with_sizes",
+     "filesystem__directory_tree"
+    ],
+    [
+     "filesystem__get_file_info"
+    ]
+   ],
+   "loadouts": {
+    "5": [
+     "filesystem__list_directory_with_sizes",
+     "filesystem__list_allowed_directories",
+     "filesystem__list_directory",
+     "git__git_add",
+     "time__convert_time"
+    ],
+    "8": [
+     "filesystem__list_directory_with_sizes",
+     "filesystem__list_allowed_directories",
+     "filesystem__list_directory",
+     "git__git_add",
+     "time__convert_time",
+     "git__git_log",
+     "sqlite__list_tables",
+     "git__git_show"
+    ]
+   },
+   "affected": {
+    "5": {},
+    "8": {}
+   }
+  },
+  {
+   "task": "add a new order for a widget totalling 200 to the database",
+   "groups": [
+    [
+     "sqlite__write_query"
+    ],
+    [
+     "sqlite__list_tables",
+     "sqlite__describe_table"
+    ]
+   ],
+   "loadouts": {
+    "5": [
+     "sqlite__create_table",
+     "sqlite__list_tables",
+     "sqlite__read_query",
+     "memory__add_observations",
+     "memory__create_entities"
+    ],
+    "8": [
+     "sqlite__create_table",
+     "sqlite__list_tables",
+     "sqlite__read_query",
+     "sqlite__write_query",
+     "sqlite__append_insight",
+     "memory__add_observations",
+     "memory__create_entities",
+     "git__git_add"
+    ]
+   },
+   "affected": {
+    "5": {},
+    "8": {}
+   }
+  }
+ ]
+}

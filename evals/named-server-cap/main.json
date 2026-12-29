@@ -4,6 +4,7 @@
   "mode": "bm25",
   "tools": 66,
   "expansions": true,
+  "named_server_cap": false,
   "servers": [
    "browser",
    "calendar",
@@ -20,6 +21,7 @@
    "quiver": "/tmp/quiver-main-eval/src/quiver/__init__.py",
    "mode": "bm25",
    "tools": 52,
+   "named_server_cap": false,
    "servers": [
     "deepwiki",
     "fetch",

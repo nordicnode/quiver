@@ -23,52 +23,52 @@ Living report, updated as work lands. Newest first.
   `approvals.json` or the screen settings still makes all entries stale until re-fetched
   (as before).
 
-## 2026-12-29: named-server cap (branch `named-server-cap`)
+## 2026-12-29: named-server cap (branch `named-server-cap`, opt-in behind `named_server_cap`)
 
 **Done**
-- **Named-server cap.** `Gateway.cap_per_server` no longer lifts the per-server cap when the
-  task names a server. A named server (its configured name in the user's words,
-  case-insensitive) may keep `max(max_per_server, number of steps whose top tool is on it)`
-  tools. The count uses the planner's own step decomposition and per-step ranking
-  (`Planner.step_tops`, shared with `_plan_main`), and the named server's step-top tools lead
-  the refill so the cap cannot drop the steps it is the top choice for. Other servers keep
-  their slots and stay under the base cap (default 60% of `max_tools`).
-- **Configured-name matching** no longer camel-splits the user's text: "GitHub" now names the
-  `github` server (it tokenised to `git hub` and missed).
-- **Tests** (`tests/test_server_cap.py`, both fail on main): the check task "search the
-  codebase for TODO comments and open a GitHub issue listing them" keeps 5 GitHub tools of 8
-  with 3 slots for other servers (main lifted the lowercase spelling to 6 GitHub / 2 Jira),
-  and a named server that tops five steps keeps all five step tops with `max_per_server: 2`
-  while other servers stay capped at 2.
+- **Named-server cap, opt-in.** `settings.named_server_cap: true` (default `false`) makes
+  `Gateway.cap_per_server` stop lifting the per-server cap when the task names a server: a
+  named server gets `max(max_per_server, number of steps whose top tool is on it)` slots.
+  Steps come from `Planner.step_tops` (shared `_step_search` with `_plan_main`; same
+  `decompose`/`actions`, no new regex or word list), the named server's step-top tools lead
+  the refill, and configured-name matching is case-insensitive ("GitHub" names `github`).
+  Only the configured name in the user's words relaxes the cap; learned app vocabulary is not
+  trusted. Flag off = main's behavior unchanged (old lifting rule and old matching).
+- **Tests** (`tests/test_server_cap.py`): flag off keeps main's behavior (`github` lifts the
+  cap: 6 of 8 on the check task, all 8 on the five-step task with `max_per_server: 2`;
+  camel-case "GitHub" still misses and is capped at 5); flag on caps the check task at
+  max(5, 1) = 5 in both spellings and keeps a five-step named server's five step tops with
+  other servers capped at 2. Config parsing and `docs/CONFIGURATION.md` updated.
 
 **Evaluation** (post-hoc prereg: `evals/PREREG-named-server-cap.md`, written after the change
 because pre-registration before code was missed; runner `scripts/experiments/named_cap_eval.py`,
 raw `evals/named-server-cap/`). Measured through `Gateway.find`, keyword-only, demo example
-requests loaded, main `c6ca4ef` → branch, complete@3/@5/@8:
-- demo dev: heldout 65.0/85.0/100.0 → 65.0/75.0/100.0 (**−10.0 pts at @5**); tuned
-  64.0/76.0/96.0 → 56.0/76.0/96.0 (**−8.0 pts at @3**).
-- demo blind: blind 56.0/76.0/92.0 → 52.0/68.0/92.0 (**−4.0 @3, −8.0 @5**); blind2
-  50.0/76.7/86.7 → 53.3/73.3/86.7 (+3.3 @3, −3.4 @5); blind3 70.0/83.3/96.7 → 63.3/83.3/96.7
-  (**−6.7 @3**); blind4 75.0/85.0/95.0 → 80.0/85.0/95.0 (+5.0 @3). **@8 unchanged on all six
-  sets**; all 150 demo tasks @5 120→115 (80.0%→76.7%, 0 wins / 5 losses), @3 94→91, @8
-  141→141.
-- real-server regression (12 tasks): complete 5/12→5/12 @5 and 8/12→8/12 @8; groups
+requests loaded, main `c6ca4ef`:
+- **Default parity (flag off)**: loadouts identical to main on **162/162 tasks at every k**
+  (150 demo @3/5/8 + 12 real @5/8), complete numbers identical.
+- **Flag on vs main**, complete@3/@5/@8: heldout 65.0/85.0/100.0 → 65.0/75.0/100.0
+  (**−10.0 pts @5**); tuned 64.0/76.0/96.0 → 56.0/76.0/96.0 (**−8.0 pts @3**); blind
+  56.0/76.0/92.0 → 52.0/68.0/92.0 (**−4.0 @3, −8.0 @5**); blind2 50.0/76.7/86.7 →
+  53.3/73.3/86.7 (+3.3 @3, −3.4 @5); blind3 70.0/83.3/96.7 → 63.3/83.3/96.7 (**−6.7 @3**);
+  blind4 75.0/85.0/95.0 → 80.0/85.0/95.0 (+5.0 @3). **@8 unchanged on all six sets**; all 150
+  demo tasks @5 120→115 (80.0%→76.7%, 0 wins / 5 losses), @3 94→91, @8 141→141.
+- Real-server regression (12 tasks): complete 5/12→5/12 @5 and 8/12→8/12 @8; groups
   13/24→13/24 and 16/24→16/24; one task's loadout changed, no completeness change.
-- Coverage: 41/150 demo tasks name a configured server; the new cap trims picks on 19/17/13
-  (k=3/5/8) and changes loadouts on 17/15/9. Real: 4/12 name a server, trims 1, changes 1.
-- Rule outcome: demo blind `blind` drops 2 tasks at k=5 (more than the one task allowed by
-  the blind-set rule); k=8 has no drops and the real-server check is unchanged. Under the
-  rule as written the change would ship opt-in behind a flag; it is in PR #4 as the HANDOFF
-  item 2 default change with the losses disclosed, for Mikey's decision.
+- Coverage (flag on): 41/150 demo tasks name a configured server; the cap trims picks on
+  19/17/13 (k=3/5/8) and changes loadouts on 17/15/9. Real: 4/12 name a server, trims 1,
+  changes 1.
+- **Rule outcome**: demo blind `blind` drops 2 tasks at k=5 (more than the one task allowed
+  by the blind-set rule) → fails the keep-on-by-default rule; k=8 has no drops and the
+  real-server check is unchanged. **Decision: default off behind
+  `settings.named_server_cap`**; flag-on numbers are in the prereg.
 
 **Limits**
-- A named server gains slots only for the steps it tops; its other tools stay under the base
-  cap. The check task still lacks `shell__grep_code` (retrieval wording, not this change).
-- The check task's exact "GitHub" spelling already gave 5 GitHub / 2 Jira / 1 Sentry on main
-  because the camel-split missed the name; the fix keeps that cap while now recognising the
-  server as named.
-- The k=5 losses are named single-app tasks needing more than the cap (3 at k=5): the cap
-  trims the server's tools and fills the freed slots from unrelated servers.
+- The flag-on losses are named single-app tasks needing more than the base cap (3 at k=5):
+  the cap trims the server's tools and fills the freed slots from unrelated servers. At k=8
+  (cap 5) no demo task loses completeness.
+- The check task still lacks `shell__grep_code` (retrieval wording, not this change).
+- Default `cap_per_server` still lifts the cap for a server named in the task and still
+  misses camel-case "GitHub" (main behavior); both change only with `named_server_cap: true`.
 
 ## 2026-12-29 (evening): handoff
 

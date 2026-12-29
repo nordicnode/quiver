@@ -1,5 +1,35 @@
-main: /tmp/quiver-main-eval/src/quiver/__init__.py (bm25, expansions=True)
-branch: /home/mikey/.capy/worktrees/jam_01MB1Y7MGRKEBTGTQ3FG223HM8/quiver/src/quiver/__init__.py (bm25, expansions=True)
+########## main vs branch DEFAULT (named_server_cap off) ##########
+main: /tmp/quiver-main-eval/src/quiver/__init__.py (bm25, expansions=True, named_server_cap=False)
+branch: /home/mikey/.capy/worktrees/jam_01MB1Y7MGRKEBTGTQ3FG223HM8/quiver/src/quiver/__init__.py (bm25, expansions=True, named_server_cap=False)
+
+loadout parity (all tasks, every k): identical on 162/162 tasks
+  main and branch loadouts are identical at k=3/5/8 (demo) and k=5/8 (real)
+
+=== demo sets: complete@3/@5/@8 (main -> branch, delta in tasks) ===
+  heldout  n=20  @3 13/20 (65.0%) -> 13/20 (65.0%) [+0]  @5 17/20 (85.0%) -> 17/20 (85.0%) [+0]  @8 20/20 (100.0%) -> 20/20 (100.0%) [+0]
+  tuned    n=25  @3 16/25 (64.0%) -> 16/25 (64.0%) [+0]  @5 19/25 (76.0%) -> 19/25 (76.0%) [+0]  @8 24/25 (96.0%) -> 24/25 (96.0%) [+0]
+  blind    n=25  @3 14/25 (56.0%) -> 14/25 (56.0%) [+0]  @5 19/25 (76.0%) -> 19/25 (76.0%) [+0]  @8 23/25 (92.0%) -> 23/25 (92.0%) [+0]
+  blind2   n=30  @3 15/30 (50.0%) -> 15/30 (50.0%) [+0]  @5 23/30 (76.7%) -> 23/30 (76.7%) [+0]  @8 26/30 (86.7%) -> 26/30 (86.7%) [+0]
+  blind3   n=30  @3 21/30 (70.0%) -> 21/30 (70.0%) [+0]  @5 25/30 (83.3%) -> 25/30 (83.3%) [+0]  @8 29/30 (96.7%) -> 29/30 (96.7%) [+0]
+  blind4   n=20  @3 15/20 (75.0%) -> 15/20 (75.0%) [+0]  @5 17/20 (85.0%) -> 17/20 (85.0%) [+0]  @8 19/20 (95.0%) -> 19/20 (95.0%) [+0]
+
+=== real-server regression (groups satisfied; n=12) ===
+  @5: complete 5/12 -> 5/12, groups 13/24 -> 13/24
+  @8: complete 8/12 -> 8/12, groups 16/24 -> 16/24
+
+=== tasks the rule can touch (branch: server named in the task) ===
+  (affected counts are recorded only for a --named-server-cap run)
+  demo @3: 0/150 tasks name a server; new cap trims picks on 0; loadout differs on 0
+  demo @5: 0/150 tasks name a server; new cap trims picks on 0; loadout differs on 0
+  demo @8: 0/150 tasks name a server; new cap trims picks on 0; loadout differs on 0
+  real @5: 0/12 tasks name a server; new cap trims picks on 0; loadout differs on 0
+  real @8: 0/12 tasks name a server; new cap trims picks on 0; loadout differs on 0
+
+########## main vs branch FLAG ON (named_server_cap=true) ##########
+main: /tmp/quiver-main-eval/src/quiver/__init__.py (bm25, expansions=True, named_server_cap=False)
+branch: /home/mikey/.capy/worktrees/jam_01MB1Y7MGRKEBTGTQ3FG223HM8/quiver/src/quiver/__init__.py (bm25, expansions=True, named_server_cap=True)
+
+loadout parity (all tasks, every k): identical on 141/162 tasks
 
 === demo sets: complete@3/@5/@8 (main -> branch, delta in tasks) ===
   heldout  n=20  @3 13/20 (65.0%) -> 13/20 (65.0%) [+0]  @5 17/20 (85.0%) -> 15/20 (75.0%) [-2]  @8 20/20 (100.0%) -> 20/20 (100.0%) [+0]

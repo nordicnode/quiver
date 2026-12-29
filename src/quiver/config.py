@@ -201,10 +201,14 @@ class Settings:
     # Each upstream is pinged this often; a failed or slow ping marks it down and Quiver
     # reconnects with backoff (1 s doubling to 60 s).
     heartbeat_s: float = 30.0
-    # At most this many tools from one server per search. A server the task names by its
-    # configured name gets max(this, the number of steps whose top tool is on it) instead.
+    # At most this many tools from one server per search, unless the task names that server.
     # None: 60% of the loadout (5 of 8); 0: no cap.
     max_per_server: int | None = None
+    # With this on, a server the task names by its configured name is not uncapped: its cap is
+    # max(max_per_server, number of steps whose top tool is on it), the name match is
+    # case-insensitive ("GitHub" names github), and its step-top tools lead the refill. Off by
+    # default: measured losses at small k (evals/PREREG-named-server-cap.md).
+    named_server_cap: bool = False
 
 
 @dataclass
@@ -286,6 +290,7 @@ def load_config(path: str | Path | None) -> Config:
         pin_definitions=_bool(s, "pin_definitions", "settings", True),
         heartbeat_s=_num(s, "heartbeat_s", "settings", 30.0),
         max_per_server=None if s.get("max_per_server") is None else _num(s, "max_per_server", "settings", 0, int),
+        named_server_cap=_bool(s, "named_server_cap", "settings", False),
     )
     if s.get("project"):
         settings.project = str(s["project"])

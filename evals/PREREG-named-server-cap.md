@@ -10,31 +10,32 @@ wins and losses, so the change can be judged on the same terms as the earlier it
 
 HANDOFF §4 item 2 / the second tester's report §4.2(b): `Gateway.cap_per_server` lifted the
 per-server cap entirely when the task named a server, so one named server could take every
-slot. New behavior in `src/quiver/gateway.py`:
+slot. The new behavior is **opt-in behind `settings.named_server_cap` (default `false`)**:
 
-- A server the task names by its configured name gets
+- Flag on: a server the task names by its configured name gets
   `max(max_per_server, number of steps whose top tool is on that server)` slots instead of
   unlimited slots. Steps come from the planner's own decomposition and per-step ranking
   (`Planner.step_tops`, sharing `_step_search` with `_plan_main`; same `decompose` and
   `actions`, no new regex or word list). The named server's step-top tools lead the refill, so
   the cap cannot fill up with that server's other tools and drop the steps it is the top choice
-  for. Other servers keep their slots and stay under the base cap.
-- Configured-name matching is case-insensitive and no longer camel-splits the user's text:
-  "GitHub" now names the `github` server (it tokenised to `git hub` and missed). Only the
-  server's configured name in the user's words relaxes the cap; learned app vocabulary is still
-  not trusted for this.
-- Knobs: `settings.max_per_server` only (default 60% of `max_tools`: k=3 → 2, k=5 → 3,
-  k=8 → 5; 0 turns the cap off). No new flag. `docs/HOW-IT-WORKS.md` does not describe the
-  per-server cap, so it is unchanged.
+  for. Other servers keep their slots and stay under the base cap. Configured-name matching is
+  case-insensitive and no longer camel-splits the user's text: "GitHub" names the `github`
+  server (it tokenised to `git hub` and missed). Only the server's configured name in the
+  user's words relaxes the cap; learned app vocabulary is still not trusted for this.
+- Flag off (the default): the code path is unchanged from main — the old lifting rule and the
+  old tokenised configured-name match, byte-identical loadouts (verified below).
+- Knobs: `settings.max_per_server` (default 60% of `max_tools`: k=3 → 2, k=5 → 3, k=8 → 5;
+  0 turns the cap off) and `settings.named_server_cap` (default `false`). Documented in
+  `docs/CONFIGURATION.md`. `docs/HOW-IT-WORKS.md` does not describe the per-server cap.
 
 ## Sets, metric, method
 
 Measured through **`Gateway.find`** (not `Planner.plan`, which bypasses `cap_per_server`), as
 the review finding asked. Runner: `scripts/experiments/named_cap_eval.py`; raw per-task
-loadouts and comparison: `evals/named-server-cap/main.json`, `branch.json`, `summary.txt`.
-Keyword only (BM25, dense off), empty usage store, `load=False`. Main baseline: `c6ca4ef`
-(`b71c34a` + the snapshot-statefile merge; no retrieval changes). Branch: `named-server-cap`
-after rebasing onto `c6ca4ef`.
+loadouts and comparisons: `evals/named-server-cap/main.json`, `branch-default.json`,
+`branch-flag-on.json`, `summary.txt`. Keyword only (BM25, dense off), empty usage store,
+`load=False`. Main baseline: `c6ca4ef` (`b71c34a` + the snapshot-statefile merge; no retrieval
+changes). Branch: `named-server-cap` after rebasing onto `c6ca4ef`.
 
 - **Demo dev**: `heldout` (20 tasks), `tuned` (25). **Demo blind**: `blind` (25), `blind2`
   (30), `blind3` (30), `blind4` (20). k = 3/5/8 (primary @5/@8). The packaged example
@@ -45,10 +46,20 @@ after rebasing onto `c6ca4ef`.
   `Gateway.find`, k = 5/8. Complete = every needed tool group has a tool in the loadout;
   groups = groups satisfied / 24.
 - **Not ToolRet**: every ToolRet catalog has one server, and `scripts/toolret_eval.py` calls
-  `Planner.plan` directly; this change only alters gateway loadout selection, so ToolRet
-  ranking numbers are unchanged by construction. Gateway-path main numbers are lower than
-  planner-only `quiver eval` numbers because the gateway already applies the base per-server
-  cap on main; main and branch are compared through the same `Gateway.find` path.
+  `Planner.plan` directly; the flag only alters gateway loadout selection, so ToolRet ranking
+  numbers are unchanged by construction. Gateway-path main numbers are lower than planner-only
+  `quiver eval` numbers because the gateway already applies the base per-server cap on main;
+  main and branch are compared through the same `Gateway.find` path.
+
+Commands:
+
+```
+PYTHONPATH=/path/to/main/src python scripts/experiments/named_cap_eval.py run --label main --out main.json
+PYTHONPATH=src python scripts/experiments/named_cap_eval.py run --label branch-default
+PYTHONPATH=src python scripts/experiments/named_cap_eval.py run --label branch-flag-on --named-server-cap
+PYTHONPATH=src python scripts/experiments/named_cap_eval.py compare main.json branch-default.json
+PYTHONPATH=src python scripts/experiments/named_cap_eval.py compare main.json branch-flag-on.json
+```
 
 Metric: **complete@k** (every needed tool in the loadout), recall secondary. Every number is
 reported against main, wins and losses.
@@ -67,7 +78,25 @@ For this change (a) and (b) are unchanged by construction (ToolRet bypasses the 
 (c) is the live test, plus the real-server suite as a regression check (no loss in complete or
 group counts).
 
-## Results: demo sets, complete@k (main → branch, delta in tasks)
+## Default parity (flag off): identical to main
+
+`compare main.json branch-default.json`: **loadouts identical on 162/162 tasks at every k**
+(150 demo tasks at k=3/5/8 and 12 real-server tasks at k=5/8; 0 differences, 0 changed
+loadouts). Complete@k is identical to main on every set:
+
+| Set | n | @3 | @5 | @8 |
+|---|---|---|---|---|
+| heldout (dev) | 20 | 13 (65.0%) | 17 (85.0%) | 20 (100%) |
+| tuned (dev) | 25 | 16 (64.0%) | 19 (76.0%) | 24 (96.0%) |
+| blind | 25 | 14 (56.0%) | 19 (76.0%) | 23 (92.0%) |
+| blind2 | 30 | 15 (50.0%) | 23 (76.7%) | 26 (86.7%) |
+| blind3 | 30 | 21 (70.0%) | 25 (83.3%) | 29 (96.7%) |
+| blind4 | 20 | 15 (75.0%) | 17 (85.0%) | 19 (95.0%) |
+
+Real-server: complete 5/12, groups 13/24 at @5; complete 8/12, groups 16/24 at @8 — identical
+to main.
+
+## Results: flag on vs main, demo sets, complete@k (main → flag on, delta in tasks)
 
 | Set | n | @3 | @5 | @8 |
 |---|---|---|---|---|
@@ -86,7 +115,7 @@ Wins/losses in tasks:
   (calendar focus block, Sentry timeout close).
 - @5: **0 wins, 5 losses** — heldout −2 (Slack thread replies/reaction; "who is in the Slack
   workspace and DM the on-call engineer"), blind −2 (Slack pricing thread; Jira PAY-17),
-  blind2 −1 (Sentry null avatar resolve). blind2 @5 and heldout @5 are the largest losses.
+  blind2 −1 (Sentry null avatar resolve).
 - @8: **0 wins, 0 losses** — identical complete@8 on all six demo sets (9 loadouts still
   differ in order/contents without changing completeness).
 
@@ -96,16 +125,16 @@ trimmed to `max(3, steps)` = 3, and the freed slots go to unrelated servers. Mai
 cap for named servers, so it kept all 5 Slack tools. At k=8 the cap is 5 and no demo task loses
 completeness; at k=3 (cap 2) named tasks are trimmed hardest.
 
-## Results: real-server regression check (n=12)
+## Results: flag on, real-server regression check (n=12)
 
 - @5: complete **5/12 → 5/12**, groups **13/24 → 13/24**.
 - @8: complete **8/12 → 8/12**, groups **16/24 → 16/24**.
 - One task's loadout changed ("show the recent git history and whether the working tree is
-  clean", which names `git`): main kept 7 git tools at k=8; branch caps git at
+  clean", which names `git`): main kept 7 git tools at k=8; flag on caps git at
   `max(5, 1) = 5` and fills with filesystem tools. That task was already incomplete on both
   (its needed `git__git_log` is missing either way); no completeness or group loss.
 
-## How many tasks the cap can touch
+## How many tasks the cap can touch (flag on)
 
 41 of the 150 demo tasks name a configured server in the user's words (same set at every k).
 The new cap trims the planner's picks on **19** of them at k=3, **17** at k=5 and **13** at
@@ -114,7 +143,7 @@ with the base cap main already applied, e.g. camel-case "GitHub" names that main
 missed). Real-server tasks: 4/12 name a server; the cap trims picks on **1** and the loadout
 differs on **1**, at both k=5 and k=8.
 
-## Sensitivity: same run without demo example requests
+## Sensitivity: flag on, same run without demo example requests
 
 Through the same `Gateway.find` path without loading `demo_expansions.json` (fresh install):
 heldout @3 8→7, @5 12→12, @8 14→13; tuned @3 16→13, @5 20→19, @8 24→24; blind @3 13→12,
@@ -130,18 +159,20 @@ demo tasks; trims picks on 18/21/13 and changes loadouts on 15/18/9 at k=3/5/8.
 GitHub issue listing them" (top tool `github__list_issues`, github); GitHub tops 1 step, so its
 cap is `max(5, 1) = 5`.
 
-- main and branch both: `github__list_issues, jira__jira_add_comment, jira__jira_search,
+- **Default (flag off), same as main**: the camel-case "GitHub" spelling misses the configured
+  name, so the ordinary cap applies: `github__list_issues, jira__jira_add_comment,
+  jira__jira_search, github__add_issue_comment, github__get_issue, github__search_repositories,
+  github__list_commits, sentry__search_events` — 5 github / 2 jira / 1 sentry. With the
+  configured spelling `github` the old rule lifts the cap: `github__list_issues,
+  jira__jira_add_comment, jira__jira_search, github__add_issue_comment, github__get_issue,
+  github__search_repositories, github__list_pull_requests, github__list_commits` — 6 github /
+  2 jira.
+- **Flag on**: both spellings give 5 github / 2 jira / 1 sentry — the same list as main's
+  "GitHub" spelling (`github__list_issues, jira__jira_add_comment, jira__jira_search,
   github__add_issue_comment, github__get_issue, github__search_repositories,
-  github__list_commits, sentry__search_events` — 5 github / 2 jira / 1 sentry. Main already
-  gave 5 github for the exact "GitHub" spelling because its tokenizer camel-split it and missed
-  the configured name, so the ordinary cap applied.
-- With the configured spelling `github`, where main lifted the cap: main 6 github / 2 jira
-  (`github__list_issues, jira__jira_add_comment, jira__jira_search, github__add_issue_comment,
-  github__get_issue, github__search_repositories, github__list_pull_requests,
-  github__list_commits`); branch 5 github / 2 jira / 1 sentry (`sentry__search_events` replaces
-  `github__list_commits`).
+  github__list_commits, sentry__search_events`).
 
-## Outcome against the rule
+## Rule outcome and decision
 
 - (a)/(b) ToolRet blind sets: unchanged by construction (the gateway cap does not apply to
   ToolRet's one-server catalogs or `Planner.plan`-based scripts).
@@ -149,7 +180,8 @@ cap is `max(5, 1) = 5`.
   more than the one task allowed; `blind2` drops 1 task (allowed); `blind3`/`blind4` drop 0.
   At k=8 all four blind sets are unchanged (0 drops). Dev: heldout @5 drops 2 tasks, tuned @3
   drops 2 tasks. Real-server regression: unchanged.
-- Under the rule as written, this would ship **opt-in behind a flag**. The change is in PR #4
-  as the default behavior HANDOFF §4 item 2 asked for, with these losses disclosed; Mikey
-  decides whether to keep it default-on (all @8 unchanged, k=5 losses on named single-app
-  tasks) or gate it behind an opt-in setting.
+- **Decision (per the rule): the named-server cap ships default off behind
+  `settings.named_server_cap` (`false`).** The default path is byte-identical to main (verified
+  above on all 162 tasks at every k). Turning `named_server_cap: true` on in `quiver.yaml`
+  gives the flag-on numbers in this file. The flag stays in PR #4 for Mikey's review; merging
+  it changes no default behavior.
