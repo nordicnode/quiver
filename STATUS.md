@@ -41,12 +41,34 @@ Living report, updated as work lands. Newest first.
   and a named server that tops five steps keeps all five step tops with `max_per_server: 2`
   while other servers stay capped at 2.
 
+**Evaluation** (post-hoc prereg: `evals/PREREG-named-server-cap.md`, written after the change
+because pre-registration before code was missed; runner `scripts/experiments/named_cap_eval.py`,
+raw `evals/named-server-cap/`). Measured through `Gateway.find`, keyword-only, demo example
+requests loaded, main `c6ca4ef` → branch, complete@3/@5/@8:
+- demo dev: heldout 65.0/85.0/100.0 → 65.0/75.0/100.0 (**−10.0 pts at @5**); tuned
+  64.0/76.0/96.0 → 56.0/76.0/96.0 (**−8.0 pts at @3**).
+- demo blind: blind 56.0/76.0/92.0 → 52.0/68.0/92.0 (**−4.0 @3, −8.0 @5**); blind2
+  50.0/76.7/86.7 → 53.3/73.3/86.7 (+3.3 @3, −3.4 @5); blind3 70.0/83.3/96.7 → 63.3/83.3/96.7
+  (**−6.7 @3**); blind4 75.0/85.0/95.0 → 80.0/85.0/95.0 (+5.0 @3). **@8 unchanged on all six
+  sets**; all 150 demo tasks @5 120→115 (80.0%→76.7%, 0 wins / 5 losses), @3 94→91, @8
+  141→141.
+- real-server regression (12 tasks): complete 5/12→5/12 @5 and 8/12→8/12 @8; groups
+  13/24→13/24 and 16/24→16/24; one task's loadout changed, no completeness change.
+- Coverage: 41/150 demo tasks name a configured server; the new cap trims picks on 19/17/13
+  (k=3/5/8) and changes loadouts on 17/15/9. Real: 4/12 name a server, trims 1, changes 1.
+- Rule outcome: demo blind `blind` drops 2 tasks at k=5 (more than the one task allowed by
+  the blind-set rule); k=8 has no drops and the real-server check is unchanged. Under the
+  rule as written the change would ship opt-in behind a flag; it is in PR #4 as the HANDOFF
+  item 2 default change with the losses disclosed, for Mikey's decision.
+
 **Limits**
 - A named server gains slots only for the steps it tops; its other tools stay under the base
   cap. The check task still lacks `shell__grep_code` (retrieval wording, not this change).
 - The check task's exact "GitHub" spelling already gave 5 GitHub / 2 Jira / 1 Sentry on main
   because the camel-split missed the name; the fix keeps that cap while now recognising the
   server as named.
+- The k=5 losses are named single-app tasks needing more than the cap (3 at k=5): the cap
+  trims the server's tools and fills the freed slots from unrelated servers.
 
 ## 2026-12-29 (evening): handoff
 

@@ -1,0 +1,146 @@
+main: /tmp/quiver-main-eval/src/quiver/__init__.py (bm25, expansions=True)
+branch: /home/mikey/.capy/worktrees/jam_01MB1Y7MGRKEBTGTQ3FG223HM8/quiver/src/quiver/__init__.py (bm25, expansions=True)
+
+=== demo sets: complete@3/@5/@8 (main -> branch, delta in tasks) ===
+  heldout  n=20  @3 13/20 (65.0%) -> 13/20 (65.0%) [+0]  @5 17/20 (85.0%) -> 15/20 (75.0%) [-2]  @8 20/20 (100.0%) -> 20/20 (100.0%) [+0]
+    @3 same Catch me up on the replies in that Slack thread about the launch and react with a thumbs up.
+      main:   ['slack__slack_reply_to_thread', 'slack__slack_list_channels', 'slack__slack_search_messages']
+      branch: ['slack__slack_reply_to_thread', 'slack__slack_add_reaction', 'github__search_repositories']
+    @3 same Open a Jira task for the onboarding docs and put it in progress.
+      main:   ['jira__jira_transition_issue', 'jira__jira_search', 'jira__jira_create_issue']
+      branch: ['jira__jira_transition_issue', 'jira__jira_create_issue', 'filesystem__write_file']
+    @3 same Find who is in the Slack workspace and DM the on-call engineer.
+      main:   ['slack__slack_list_channels', 'slack__slack_post_message', 'slack__slack_search_messages']
+      branch: ['slack__slack_list_channels', 'slack__slack_post_message', 'shell__grep_code']
+    @5 LOSS Catch me up on the replies in that Slack thread about the launch and react with a thumbs up.
+      main:   ['slack__slack_reply_to_thread', 'slack__slack_list_channels', 'slack__slack_search_messages', 'slack__slack_add_reaction', 'slack__slack_get_thread_replies']
+      branch: ['slack__slack_reply_to_thread', 'slack__slack_add_reaction', 'slack__slack_list_channels', 'github__search_repositories', 'docker__run_container']
+    @5 same Open a Jira task for the onboarding docs and put it in progress.
+      main:   ['jira__jira_transition_issue', 'jira__jira_search', 'jira__jira_create_issue', 'jira__jira_get_issue', 'jira__jira_assign_issue']
+      branch: ['jira__jira_transition_issue', 'jira__jira_create_issue', 'jira__jira_search', 'filesystem__write_file', 'filesystem__move_file']
+    @5 LOSS Find who is in the Slack workspace and DM the on-call engineer.
+      main:   ['slack__slack_list_channels', 'slack__slack_post_message', 'slack__slack_search_messages', 'slack__slack_get_users', 'slack__slack_get_channel_history']
+      branch: ['slack__slack_list_channels', 'slack__slack_post_message', 'slack__slack_search_messages', 'filesystem__write_file', 'shell__grep_code']
+    @8 same Catch me up on the replies in that Slack thread about the launch and react with a thumbs up.
+      main:   ['slack__slack_reply_to_thread', 'slack__slack_list_channels', 'slack__slack_search_messages', 'slack__slack_add_reaction', 'slack__slack_get_thread_replies', 'github__search_repositories', 'slack__slack_get_channel_history', 'docker__run_container']
+      branch: ['slack__slack_reply_to_thread', 'slack__slack_add_reaction', 'slack__slack_list_channels', 'slack__slack_search_messages', 'slack__slack_get_thread_replies', 'github__search_repositories', 'docker__run_container', 'browser__browser_navigate']
+    @8 same Open a Jira task for the onboarding docs and put it in progress.
+      main:   ['jira__jira_transition_issue', 'jira__jira_search', 'jira__jira_create_issue', 'jira__jira_get_issue', 'jira__jira_assign_issue', 'filesystem__write_file', 'jira__jira_add_comment', 'filesystem__move_file']
+      branch: ['jira__jira_transition_issue', 'jira__jira_create_issue', 'jira__jira_search', 'jira__jira_get_issue', 'jira__jira_assign_issue', 'filesystem__write_file', 'filesystem__move_file', 'browser__browser_fill_form']
+    @8 same Find who is in the Slack workspace and DM the on-call engineer.
+      main:   ['slack__slack_list_channels', 'slack__slack_post_message', 'slack__slack_search_messages', 'slack__slack_get_users', 'slack__slack_get_channel_history', 'slack__slack_get_thread_replies', 'slack__slack_add_reaction', 'slack__slack_reply_to_thread']
+      branch: ['slack__slack_list_channels', 'slack__slack_post_message', 'slack__slack_search_messages', 'slack__slack_get_users', 'slack__slack_get_channel_history', 'filesystem__write_file', 'shell__grep_code', 'filesystem__create_directory']
+  tuned    n=25  @3 16/25 (64.0%) -> 14/25 (56.0%) [-2]  @5 19/25 (76.0%) -> 19/25 (76.0%) [+0]  @8 24/25 (96.0%) -> 24/25 (96.0%) [+0]
+    @3 LOSS Check which docker containers are down, read their logs and restart them.
+      main:   ['docker__restart_container', 'docker__container_logs', 'docker__list_containers']
+      branch: ['docker__restart_container', 'docker__container_logs', 'filesystem__read_file']
+    @3 same Build the docker image for the api and run it on port 8080.
+      main:   ['docker__run_container', 'docker__build_image', 'docker__restart_container']
+      branch: ['docker__run_container', 'docker__build_image', 'shell__run_command']
+    @3 LOSS Get the file src/app.py from the nordicnode/cheers repo on GitHub and update it with a commit.
+      main:   ['github__create_or_update_file', 'github__get_file_contents', 'filesystem__read_file']
+      branch: ['github__get_file_contents', 'github__list_commits', 'filesystem__read_file']
+    @5 same Find a 30 minute slot when Ana and Ben are both free and put a meeting on the calendar.
+      main:   ['calendar__find_free_time', 'calendar__delete_event', 'calendar__list_events', 'calendar__update_event', 'jira__jira_search']
+      branch: ['calendar__find_free_time', 'calendar__delete_event', 'calendar__list_events', 'jira__jira_search', 'slack__slack_search_messages']
+    @5 same Build the docker image for the api and run it on port 8080.
+      main:   ['docker__run_container', 'docker__build_image', 'docker__restart_container', 'shell__run_command', 'docker__container_logs']
+      branch: ['docker__run_container', 'docker__build_image', 'docker__restart_container', 'shell__run_command', 'github__list_workflow_runs']
+    @5 same Open the dashboard in the browser, click the export button and save a screenshot.
+      main:   ['browser__browser_click', 'browser__browser_snapshot', 'browser__browser_navigate', 'browser__browser_take_screenshot', 'github__create_issue']
+      branch: ['browser__browser_click', 'browser__browser_navigate', 'browser__browser_take_screenshot', 'github__create_issue', 'filesystem__write_file']
+    @5 same Get the file src/app.py from the nordicnode/cheers repo on GitHub and update it with a commit.
+      main:   ['github__create_or_update_file', 'github__get_file_contents', 'github__list_commits', 'filesystem__read_file', 'filesystem__edit_file']
+      branch: ['github__get_file_contents', 'github__list_commits', 'github__create_or_update_file', 'filesystem__read_file', 'filesystem__edit_file']
+    @8 same Get the file src/app.py from the nordicnode/cheers repo on GitHub and update it with a commit.
+      main:   ['github__create_or_update_file', 'github__get_file_contents', 'github__list_commits', 'github__push_files', 'github__merge_pull_request', 'filesystem__read_file', 'filesystem__edit_file', 'filesystem__list_directory']
+      branch: ['github__get_file_contents', 'github__list_commits', 'github__create_or_update_file', 'github__push_files', 'github__merge_pull_request', 'filesystem__read_file', 'filesystem__edit_file', 'filesystem__list_directory']
+  blind    n=25  @3 14/25 (56.0%) -> 13/25 (52.0%) [-1]  @5 19/25 (76.0%) -> 17/25 (68.0%) [-2]  @8 23/25 (92.0%) -> 23/25 (92.0%) [+0]
+    @3 LOSS Find the Slack thread where we decided on the pricing and read all the replies.
+      main:   ['slack__slack_get_thread_replies', 'slack__slack_list_channels', 'slack__slack_search_messages']
+      branch: ['slack__slack_get_thread_replies', 'slack__slack_reply_to_thread', 'filesystem__read_file']
+    @3 same What's in progress on the PAY project in Jira? Close out PAY-17 when you're done.
+      main:   ['jira__jira_transition_issue', 'jira__jira_create_issue', 'jira__jira_get_issue']
+      branch: ['jira__jira_transition_issue', 'jira__jira_create_issue', 'sentry__resolve_issue']
+    @5 LOSS Find the Slack thread where we decided on the pricing and read all the replies.
+      main:   ['slack__slack_get_thread_replies', 'slack__slack_list_channels', 'slack__slack_search_messages', 'slack__slack_reply_to_thread', 'slack__slack_get_channel_history']
+      branch: ['slack__slack_get_thread_replies', 'slack__slack_reply_to_thread', 'slack__slack_list_channels', 'filesystem__read_file', 'github__add_issue_comment']
+    @5 LOSS What's in progress on the PAY project in Jira? Close out PAY-17 when you're done.
+      main:   ['jira__jira_transition_issue', 'jira__jira_create_issue', 'jira__jira_get_issue', 'jira__jira_search', 'sentry__resolve_issue']
+      branch: ['jira__jira_transition_issue', 'jira__jira_create_issue', 'jira__jira_get_issue', 'sentry__resolve_issue', 'sentry__list_issues']
+    @8 same Find the Slack thread where we decided on the pricing and read all the replies.
+      main:   ['slack__slack_get_thread_replies', 'slack__slack_list_channels', 'slack__slack_search_messages', 'slack__slack_reply_to_thread', 'slack__slack_get_channel_history', 'filesystem__read_file', 'slack__slack_get_users', 'github__add_issue_comment']
+      branch: ['slack__slack_get_thread_replies', 'slack__slack_reply_to_thread', 'slack__slack_list_channels', 'slack__slack_search_messages', 'slack__slack_get_channel_history', 'filesystem__read_file', 'github__add_issue_comment', 'github__list_issues']
+  blind2   n=30  @3 15/30 (50.0%) -> 16/30 (53.3%) [+1]  @5 23/30 (76.7%) -> 22/30 (73.3%) [-1]  @8 26/30 (86.7%) -> 26/30 (86.7%) [+0]
+    @3 same Mark the Sentry issue about the null avatar as fixed.
+      main:   ['sentry__resolve_issue', 'sentry__list_issues', 'sentry__get_issue_details']
+      branch: ['sentry__resolve_issue', 'sentry__list_issues', 'jira__jira_transition_issue']
+    @3 same The nightly build failed again. Pull the failing job's logs and open a GitHub issue with them.
+      main:   ['github__get_job_logs', 'github__list_workflow_runs', 'sentry__get_issue_details']
+      branch: ['github__get_job_logs', 'github__list_workflow_runs', 'github__list_issues']
+    @3 same Show me every open bug assigned to me in Jira.
+      main:   ['jira__jira_search', 'jira__jira_create_issue', 'jira__jira_get_issue']
+      branch: ['jira__jira_search', 'jira__jira_create_issue', 'github__list_issues']
+    @3 WIN  Look up what the users said about the login outage in Slack, then file a Jira bug with their reports.
+      main:   ['jira__jira_create_issue', 'jira__jira_get_issue', 'jira__jira_search']
+      branch: ['jira__jira_create_issue', 'slack__slack_search_messages', 'jira__jira_get_issue']
+    @5 LOSS Mark the Sentry issue about the null avatar as fixed.
+      main:   ['sentry__resolve_issue', 'sentry__list_issues', 'sentry__get_issue_details', 'sentry__search_events', 'jira__jira_transition_issue']
+      branch: ['sentry__resolve_issue', 'sentry__list_issues', 'sentry__get_issue_details', 'jira__jira_transition_issue', 'jira__jira_search']
+    @5 same The nightly build failed again. Pull the failing job's logs and open a GitHub issue with them.
+      main:   ['github__get_job_logs', 'github__list_workflow_runs', 'github__list_issues', 'docker__container_logs', 'sentry__get_issue_details']
+      branch: ['github__get_job_logs', 'github__list_issues', 'github__list_workflow_runs', 'docker__container_logs', 'sentry__get_issue_details']
+    @5 same Show me every open bug assigned to me in Jira.
+      main:   ['jira__jira_search', 'jira__jira_create_issue', 'jira__jira_get_issue', 'jira__jira_assign_issue', 'jira__jira_transition_issue']
+      branch: ['jira__jira_search', 'jira__jira_create_issue', 'jira__jira_get_issue', 'postgres__list_tables', 'postgres__query']
+    @8 same The nightly build failed again. Pull the failing job's logs and open a GitHub issue with them.
+      main:   ['github__get_job_logs', 'github__list_workflow_runs', 'github__list_issues', 'github__get_issue', 'github__get_pull_request_diff', 'docker__container_logs', 'sentry__resolve_issue', 'sentry__list_issues']
+      branch: ['github__get_job_logs', 'github__list_issues', 'github__list_workflow_runs', 'github__get_issue', 'github__get_pull_request_diff', 'docker__container_logs', 'sentry__resolve_issue', 'sentry__list_issues']
+    @8 same Who's in the Slack workspace? I need Kim's user ID.
+      main:   ['slack__slack_get_users', 'slack__slack_list_channels', 'sentry__get_issue_details', 'sentry__list_issues', 'slack__slack_get_channel_history', 'slack__slack_get_thread_replies', 'slack__slack_search_messages', 'slack__slack_post_message']
+      branch: ['slack__slack_get_users', 'slack__slack_list_channels', 'sentry__get_issue_details', 'sentry__list_issues', 'slack__slack_get_channel_history', 'slack__slack_get_thread_replies', 'slack__slack_search_messages', 'filesystem__list_directory']
+    @8 same Show me every open bug assigned to me in Jira.
+      main:   ['jira__jira_search', 'jira__jira_create_issue', 'jira__jira_get_issue', 'jira__jira_assign_issue', 'jira__jira_transition_issue', 'jira__jira_add_comment', 'postgres__list_tables', 'postgres__query']
+      branch: ['jira__jira_search', 'jira__jira_create_issue', 'jira__jira_get_issue', 'jira__jira_assign_issue', 'jira__jira_transition_issue', 'postgres__list_tables', 'postgres__query', 'github__list_issues']
+  blind3   n=30  @3 21/30 (70.0%) -> 19/30 (63.3%) [-2]  @5 25/30 (83.3%) -> 25/30 (83.3%) [+0]  @8 29/30 (96.7%) -> 29/30 (96.7%) [+0]
+    @3 same Did anyone complain about slow page loads in #customers this week? If so, open a Jira bug.
+      main:   ['jira__jira_create_issue', 'jira__jira_get_issue', 'jira__jira_search']
+      branch: ['jira__jira_create_issue', 'jira__jira_get_issue', 'calendar__create_event']
+    @3 LOSS Put a 30 minute focus block on my calendar tomorrow morning.
+      main:   ['calendar__update_event', 'calendar__list_events', 'calendar__create_event']
+      branch: ['calendar__update_event', 'calendar__list_events', 'slack__slack_add_reaction']
+    @3 LOSS Close the Sentry issue for the timeout error, it's fixed now.
+      main:   ['sentry__resolve_issue', 'sentry__list_issues', 'sentry__search_events']
+      branch: ['sentry__resolve_issue', 'sentry__list_issues', 'github__create_pull_request']
+    @5 same Put a 30 minute focus block on my calendar tomorrow morning.
+      main:   ['calendar__update_event', 'calendar__list_events', 'calendar__create_event', 'calendar__find_free_time', 'calendar__delete_event']
+      branch: ['calendar__update_event', 'calendar__list_events', 'calendar__create_event', 'slack__slack_add_reaction', 'jira__jira_transition_issue']
+    @5 same Close the Sentry issue for the timeout error, it's fixed now.
+      main:   ['sentry__resolve_issue', 'sentry__list_issues', 'sentry__search_events', 'github__create_pull_request', 'sentry__get_issue_details']
+      branch: ['sentry__resolve_issue', 'sentry__list_issues', 'sentry__search_events', 'github__create_pull_request', 'postgres__execute']
+  blind4   n=20  @3 15/20 (75.0%) -> 16/20 (80.0%) [+1]  @5 17/20 (85.0%) -> 17/20 (85.0%) [+0]  @8 19/20 (95.0%) -> 19/20 (95.0%) [+0]
+    @3 WIN  Create a Jira story for dark mode and assign it to Ken.
+      main:   ['jira__jira_create_issue', 'jira__jira_get_issue', 'jira__jira_search']
+      branch: ['jira__jira_create_issue', 'jira__jira_assign_issue', 'github__create_issue']
+    @3 same What's the worst unresolved error in Sentry right now? Give me its stack trace.
+      main:   ['sentry__get_issue_details', 'sentry__list_issues', 'sentry__search_events']
+      branch: ['sentry__get_issue_details', 'sentry__list_issues', 'github__get_issue']
+    @5 same Create a Jira story for dark mode and assign it to Ken.
+      main:   ['jira__jira_create_issue', 'jira__jira_get_issue', 'jira__jira_search', 'jira__jira_assign_issue', 'jira__jira_transition_issue']
+      branch: ['jira__jira_create_issue', 'jira__jira_assign_issue', 'jira__jira_get_issue', 'github__request_review', 'github__list_pull_requests']
+    @8 same Create a Jira story for dark mode and assign it to Ken.
+      main:   ['jira__jira_create_issue', 'jira__jira_get_issue', 'jira__jira_search', 'jira__jira_assign_issue', 'jira__jira_transition_issue', 'jira__jira_add_comment', 'github__request_review', 'github__list_pull_requests']
+      branch: ['jira__jira_create_issue', 'jira__jira_assign_issue', 'jira__jira_get_issue', 'jira__jira_search', 'jira__jira_transition_issue', 'github__request_review', 'github__list_pull_requests', 'github__create_issue']
+
+=== real-server regression (groups satisfied; n=12) ===
+  @5 changed show the recent git history and whether the working tree is clean: main ['git__git_status', 'git__git_diff_summary', 'git__git_diff', 'git__git_show', 'git__git_branch'] | branch ['git__git_status', 'git__git_diff_summary', 'git__git_diff', 'filesystem__directory_tree', 'filesystem__edit_file']
+  @5: complete 5/12 -> 5/12, groups 13/24 -> 13/24
+  @8 changed show the recent git history and whether the working tree is clean: main ['git__git_status', 'git__git_diff_summary', 'git__git_diff', 'git__git_show', 'git__git_branch', 'git__git_diff_unstaged', 'filesystem__directory_tree', 'git__git_merge'] | branch ['git__git_status', 'git__git_diff_summary', 'git__git_diff', 'git__git_show', 'git__git_branch', 'filesystem__directory_tree', 'filesystem__edit_file', 'filesystem__list_directory']
+  @8: complete 8/12 -> 8/12, groups 16/24 -> 16/24
+
+=== tasks the rule can touch (branch: server named in the task) ===
+  demo @3: 41/150 tasks name a server; new cap trims picks on 19; loadout differs on 17
+  demo @5: 41/150 tasks name a server; new cap trims picks on 17; loadout differs on 15
+  demo @8: 41/150 tasks name a server; new cap trims picks on 13; loadout differs on 9
+  real @5: 4/12 tasks name a server; new cap trims picks on 1; loadout differs on 1
+  real @8: 4/12 tasks name a server; new cap trims picks on 1; loadout differs on 1
