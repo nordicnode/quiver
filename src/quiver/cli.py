@@ -123,6 +123,26 @@ def cmd_expand(args) -> None:
     anyio.run(go)
 
 
+def cmd_proxy(args) -> None:
+    import uvicorn
+
+    from quiver.proxy import LoadoutProxy, build_app
+    from quiver.retrieval.hybrid import HybridRetriever
+
+    factory = HybridRetriever
+    if args.dense:
+        from quiver.retrieval.dense import DenseIndex, FastEmbedder
+
+        emb = FastEmbedder(args.dense)
+
+        def factory():  # noqa: F811
+            return HybridRetriever(DenseIndex(emb))
+
+    proxy = LoadoutProxy(upstream=args.upstream, core=args.core, max_tools=args.k, retriever_factory=factory)
+    print(f"Quiver proxy -> {proxy.upstream}  (set ANTHROPIC_BASE_URL=http://{args.host}:{args.port})")
+    uvicorn.run(build_app(proxy), host=args.host, port=args.port, log_level="warning")
+
+
 def cmd_init(args) -> None:
     p = Path(args.path)
     if p.exists() and not args.force:
@@ -165,6 +185,15 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("expand", help="have an LLM write example requests for every tool (better search)")
     common(p)
     p.set_defaults(fn=cmd_expand)
+
+    p = sub.add_parser("proxy", help="Anthropic-format model proxy with built-in tool search (DeepSeek by default)")
+    p.add_argument("--upstream", help="upstream Anthropic-format base URL (default: DeepSeek)")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8787)
+    p.add_argument("-k", type=int, default=8, help="tools loaded per search")
+    p.add_argument("--core", nargs="*", default=[], help="tool names that are never deferred")
+    p.add_argument("--dense", default="snowflake/snowflake-arctic-embed-m", help="embedding model, or '' for BM25 only")
+    p.set_defaults(fn=cmd_proxy)
 
     p = sub.add_parser("init", help="write a starter quiver.yaml")
     p.add_argument("path", nargs="?", default="quiver.yaml")

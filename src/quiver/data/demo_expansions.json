@@ -718,5 +718,77 @@
   "set this exception to resolved",
   "mark this failing event as fixed",
   "resolve this error and stop alerting"
+ ],
+ "sentry__search_events:28b35c32e197d2af": [
+  "show me recent errors from the checkout service",
+  "find exceptions that happened after the last deploy",
+  "what errors are users hitting on the mobile app right now",
+  "search for timeout issues in the API",
+  "look up all failed login attempts from today",
+  "any crashes reported in the last hour?",
+  "filter events by the payment module",
+  "show me transaction traces that are slow",
+  "search for 500 errors in the backend",
+  "what went wrong with the new release?"
+ ],
+ "docker__list_containers:359e15bc3b921a63": [
+  "what's running right now?",
+  "show me all the active services",
+  "is anything stopped or exited?",
+  "list every instance including the ones that aren't running",
+  "which processes are up on this host?",
+  "give me a status overview of everything",
+  "are there any orphaned services lingering?",
+  "what's the current state of my deployments?",
+  "show me the full list, even the dead ones",
+  "how many instances are currently active?"
+ ],
+ "docker__container_logs:b5e4ec51df7612c1": [
+  "tail the output for the web service",
+  "show me the recent logs for the backend instance",
+  "what's the app printing right now?",
+  "stream the logs from the worker",
+  "check the console output for the database instance",
+  "give me the last 50 lines from the API",
+  "why is the service spitting out errors? show me the log",
+  "fetch the stdout for the nightly job",
+  "tail the logs for the frontend instance",
+  "what does the log say for that one instance?"
+ ],
+ "docker__restart_container:9b64f64a0ec90530": [
+  "kick the web service back into gear",
+  "restart the backend instance please",
+  "bounce the worker process",
+  "cycle the database instance",
+  "reboot the API pod",
+  "give the frontend a fresh start",
+  "restart that one service that's stuck",
+  "power cycle the search indexer",
+  "turn it off and on again for the payment worker",
+  "restart the notification service"
+ ],
+ "docker__run_container:059bc9c86e705090": [
+  "spin up a fresh postgres instance on port 5432",
+  "launch the latest image with the production env vars",
+  "start a new redis service and expose port 6379",
+  "bring up the worker image with these environment variables",
+  "deploy a new copy of the app on port 8080",
+  "run that image and map port 3000 to my machine",
+  "start a scratch instance from the build output",
+  "fire up a test instance with staging config",
+  "initiate a new instance using the dev image",
+  "get a fresh instance running with port 9000 exposed"
+ ],
+ "docker__build_image:e7e4008f87bca0ec": [
+  "build the image from the folder in my current directory",
+  "tag this build as v1.2.3 and create it",
+  "compile the build instructions in the backend folder",
+  "make a new image from the definition file at this path",
+  "build and tag the latest version",
+  "create an image from the build file in the project root",
+  "tag the build as myapp:latest",
+  "run the build for the instructions sitting in ./services/api",
+  "generate an image and label it release-2024",
+  "construct the image from that definition file and call it prod-image"
  ]
 }

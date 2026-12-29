@@ -1,0 +1,56 @@
+"""The model proxy with a scripted upstream: the model searches, then calls a real tool."""
+
+from quiver.demo import demo_records
+from quiver.proxy import SEARCH_TOOL, LoadoutProxy, sse_from_message
+
+
+def _client_tools():
+    return [{"name": r.qualified, "description": r.description, "input_schema": r.input_schema} for r in demo_records()]
+
+
+async def test_proxy_answers_search_and_returns_real_call():
+    seen = []
+
+    async def upstream(body, headers):
+        seen.append(body)
+        if len(seen) == 1:
+            names = [t["name"] for t in body["tools"]]
+            assert names[0] == SEARCH_TOOL
+            assert all(t.get("defer_loading") for t in body["tools"][1:])
+            return {"type": "message", "role": "assistant", "stop_reason": "tool_use", "content": [
+                {"type": "tool_use", "id": "t1", "name": SEARCH_TOOL,
+                 "input": {"task": "restart the crashed docker container and tell slack"}}]}
+        # Second round: the search result must be tool_reference blocks.
+        result = body["messages"][-1]["content"][0]
+        assert result["type"] == "tool_result"
+        loaded = [c["tool_name"] for c in result["content"]]
+        assert "docker__restart_container" in loaded and "slack__slack_post_message" in loaded
+        return {"type": "message", "role": "assistant", "stop_reason": "tool_use", "content": [
+            {"type": "tool_use", "id": "t2", "name": "docker__restart_container", "input": {"container": "web"}}]}
+
+    proxy = LoadoutProxy(transport=upstream)
+    body = {"model": "deepseek-flash", "max_tokens": 512, "tools": _client_tools(),
+            "messages": [{"role": "user", "content": "restart the crashed docker container and tell slack"}]}
+    out = await proxy.messages(body)
+    assert out["content"][0]["name"] == "docker__restart_container"
+    assert proxy.stats["searches"] == 1
+    # The client's own request was not mutated.
+    assert "defer_loading" not in body["tools"][0]
+
+
+async def test_small_tool_lists_pass_through():
+    async def upstream(body, headers):
+        assert all(t["name"] != SEARCH_TOOL for t in body["tools"])
+        return {"content": [{"type": "text", "text": "hi"}], "stop_reason": "end_turn"}
+
+    proxy = LoadoutProxy(transport=upstream)
+    out = await proxy.messages({"tools": _client_tools()[:3], "messages": [{"role": "user", "content": "x"}]})
+    assert out["content"][0]["text"] == "hi"
+
+
+def test_sse_shape():
+    events = "".join(sse_from_message({"id": "m", "type": "message", "role": "assistant", "stop_reason": "tool_use",
+                                       "content": [{"type": "tool_use", "id": "a", "name": "x", "input": {"q": 1}}],
+                                       "usage": {"output_tokens": 3}}))
+    assert events.startswith("event: message_start")
+    assert "input_json_delta" in events and events.rstrip().endswith('{"type": "message_stop"}')

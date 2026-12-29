@@ -133,14 +133,27 @@ def _score(name: str, loadouts: list[list[str]], k: int, tasks=None) -> Score:
     return Score(name, comp / len(tasks), rec / len(tasks), mean)
 
 
-def run(k: int = 8, retriever: HybridRetriever | None = None, tasks=None, signals: bool = True) -> list[Score]:
-    tasks = tasks or TASKS
+def demo_records_expanded(expansions: bool):
     records = demo_records()
+    if expansions:
+        from pathlib import Path
+
+        from quiver.expand import Expander
+
+        Expander(Path(__file__).parent / "data" / "demo_expansions.json").apply(records)
+    return records
+
+
+def run(
+    k: int = 8, retriever: HybridRetriever | None = None, tasks=None, signals: bool = True, expansions: bool = False
+) -> list[Score]:
+    tasks = tasks or TASKS
+    records = demo_records_expanded(expansions)
     cat = Catalog()
     for r in records:
         cat.add(r)
     bm = BM25Index()
-    bm.build(records)
+    bm.build(demo_records())
     base = [[key for key, _ in bm.search(t, k, expand=False)] for t, _ in tasks]
     retr = retriever or HybridRetriever()
     retr.build(records)
@@ -155,9 +168,11 @@ def run(k: int = 8, retriever: HybridRetriever | None = None, tasks=None, signal
     ]
 
 
-def misses(k: int = 8, retriever: HybridRetriever | None = None, tasks=None, signals: bool = True) -> list[tuple[str, list[str]]]:
+def misses(
+    k: int = 8, retriever: HybridRetriever | None = None, tasks=None, signals: bool = True, expansions: bool = False
+) -> list[tuple[str, list[str]]]:
     tasks = tasks or TASKS
-    records = demo_records()
+    records = demo_records_expanded(expansions)
     cat = Catalog()
     for r in records:
         cat.add(r)
