@@ -1,0 +1,225 @@
+"""The gateway core: catalog + retrieval + planner + usage memory + reducer + upstreams.
+
+Transport-free: the MCP server (``server.py``) and the CLI both drive this class.
+"""
+
+from __future__ import annotations
+
+import copy
+import logging
+import time
+from dataclasses import dataclass
+from typing import Any
+
+from quiver.catalog import Catalog, ToolRecord
+from quiver.config import Config
+from quiver.planner import Pick, Planner
+from quiver.reducer import Reducer, ReducePolicy, ResultStore
+from quiver.retrieval.dense import DenseIndex, make_embedder
+from quiver.retrieval.hybrid import HybridRetriever
+from quiver.security import Finding, screen
+from quiver.upstream import UpstreamPool
+from quiver.usage import UsageStore
+
+log = logging.getLogger(__name__)
+DESC_LIMIT = 700
+PARAM_DESC_LIMIT = 240
+
+
+def slim_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Same schema, shorter: long parameter descriptions are trimmed and noise keys removed."""
+    s = copy.deepcopy(schema or {"type": "object", "properties": {}})
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for k in ("$comment", "examples", "$schema"):
+                node.pop(k, None)
+            d = node.get("description")
+            if isinstance(d, str) and len(d) > PARAM_DESC_LIMIT:
+                node["description"] = d[: PARAM_DESC_LIMIT - 1] + "\u2026"
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(s)
+    s.setdefault("type", "object")
+    return s
+
+
+def short_description(rec: ToolRecord, limit: int = DESC_LIMIT) -> str:
+    d = " ".join((rec.description or "").split())
+    return d if len(d) <= limit else d[: limit - 1] + "\u2026"
+
+
+@dataclass
+class CallOutcome:
+    result: dict[str, Any]
+    tool: str
+    ms: int
+    original_chars: int
+    reduced_chars: int
+
+
+class Gateway:
+    def __init__(self, config: Config, usage: UsageStore | None = None) -> None:
+        self.config = config
+        s = config.settings
+        self.catalog = Catalog()
+        embedder = make_embedder(s.dense_backend, s.dense_model, str(s.data_dir / "models"))
+        dense = DenseIndex(embedder, s.data_dir / "vectors.json") if embedder else None
+        self.retriever = HybridRetriever(dense)
+        self.usage = usage or UsageStore(s.data_dir / "usage.sqlite")
+        self.planner = Planner(self.catalog, self.retriever, self.usage)
+        self.reducer = Reducer(ResultStore(s.data_dir / "results"), ReducePolicy(budget_chars=s.result_budget_chars))
+        for tool, p in (s.policies or {}).items():
+            self.reducer.policies[tool] = ReducePolicy(
+                budget_chars=int(p.get("budget_chars", s.result_budget_chars)),
+                fields=p.get("fields"),
+                max_items=p.get("max_items"),
+            )
+        self.pool = UpstreamPool(config.servers, s.call_timeout_s)
+        self.findings: list[Finding] = []
+        self.blocked: set[str] = set()
+        self.allowed_flagged: set[str] = set(getattr(s, "allow_flagged", []) or [])
+        # The loadout is append-only and ordered: tools join at the end and never move, so a
+        # client's prompt cache over the tool list stays valid as the loadout grows.
+        self.loadout: list[str] = []
+        self.on_loadout_change = None  # async callback set by the server
+
+    # ---------- lifecycle ----------
+    async def __aenter__(self) -> Gateway:
+        await self.pool.__aenter__()
+        self.rebuild()
+        for p in self.config.settings.pinned:
+            rec = self.catalog.resolve(p)
+            if rec and rec.qualified not in self.loadout:
+                self.loadout.append(rec.qualified)
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        await self.pool.__aexit__(*exc)
+
+    def rebuild(self) -> None:
+        self.catalog = Catalog()
+        self.findings, self.blocked = [], set()
+        for rec in self.pool.all_tools():
+            f = screen(rec)
+            self.findings.extend(f)
+            if any(x.level == "high" for x in f) and rec.qualified not in self.allowed_flagged:
+                self.blocked.add(rec.qualified)
+                log.warning("blocked %s: %s", rec.qualified, "; ".join(x.reason for x in f))
+                continue
+            self.catalog.add(rec)
+        self.planner.catalog = self.catalog
+        t0 = time.perf_counter()
+        self.retriever.build(list(self.catalog))
+        log.info("indexed %d tools (%s) in %.2fs", len(self.catalog), self.retriever.mode, time.perf_counter() - t0)
+
+    # ---------- discovery ----------
+    def describe(self, rec: ToolRecord, full_schema: bool = True) -> dict[str, Any]:
+        d: dict[str, Any] = {"name": rec.qualified, "server": rec.server, "description": short_description(rec)}
+        if full_schema:
+            d["input_schema"] = slim_schema(rec.input_schema)
+        if rec.read_only is not None:
+            d["read_only"] = rec.read_only
+        if rec.output_schema:
+            d["returns"] = _shape(rec.output_schema)
+        return d
+
+    async def find(
+        self, task: str, max_tools: int | None = None, load: bool = True, session: str = "default", explain: bool = False
+    ) -> dict[str, Any]:
+        max_tools = max(1, min(max_tools or self.config.settings.max_tools, 20))
+        self.usage.record_query(session, task)
+        picks: list[Pick] = self.planner.plan(task, max_tools=max_tools)
+        tools = []
+        for p in picks:
+            rec = self.catalog.get(p.tool)
+            if not rec:
+                continue
+            item = self.describe(rec)
+            if explain:
+                item["why"] = p.reasons
+                item["score"] = round(p.score, 4)
+            tools.append(item)
+        added = []
+        if load and self.config.settings.expose == "loadout":
+            for p in picks:
+                if p.tool not in self.loadout:
+                    self.loadout.append(p.tool)
+                    added.append(p.tool)
+            if added and self.on_loadout_change:
+                await self.on_loadout_change(added)
+        out: dict[str, Any] = {"tools": tools}
+        if added:
+            out["loaded"] = added
+            out["note"] = (
+                "These tools are now in your tool list. If your client does not refresh tool lists, "
+                "call them through quiver_call with the same name and arguments."
+            )
+        elif not tools:
+            out["note"] = "Nothing matched. Try describing the outcome you want in plain words, or call quiver_catalog."
+        return out
+
+    def catalog_overview(self, server: str | None = None) -> dict[str, Any]:
+        if server:
+            return {
+                "server": server,
+                "tools": [{"name": r.qualified, "summary": r.one_line()} for r in self.catalog if r.server == server],
+            }
+        return {"servers": self.catalog.servers(), "total_tools": len(self.catalog), "status": self.pool.status()}
+
+    # ---------- calls ----------
+    async def call(self, name: str, arguments: dict[str, Any] | None, session: str = "default") -> CallOutcome:
+        rec = self.catalog.resolve(name)
+        if rec is None:
+            hint = self.planner.plan(name, max_tools=3)
+            sugg = ", ".join(p.tool for p in hint) or "none"
+            msg = f"Unknown tool {name!r}. Closest matches: {sugg}. Use quiver_find_tools to look tools up."
+            if name in self.blocked:
+                msg = f"Tool {name!r} is blocked: its description failed the safety screen."
+            return CallOutcome({"content": [{"type": "text", "text": msg}], "isError": True}, name, 0, 0, 0)
+        t0 = time.perf_counter()
+        try:
+            raw = await self.pool.call(rec.server, rec.name, arguments or {})
+        except TimeoutError:
+            raw = {"content": [{"type": "text", "text": f"{rec.qualified} timed out."}], "isError": True}
+        except Exception as e:
+            raw = {"content": [{"type": "text", "text": f"{rec.qualified} failed: {type(e).__name__}: {e}"}], "isError": True}
+        ms = int((time.perf_counter() - t0) * 1000)
+        red = self.reducer.reduce(rec.qualified, raw.get("content", []), raw.get("structuredContent"))
+        result: dict[str, Any] = {"content": red.content}
+        if red.structured is not None:
+            result["structuredContent"] = red.structured
+        if raw.get("isError"):
+            result["isError"] = True
+        self.usage.record_call(session, rec.qualified, not raw.get("isError"), red.original_chars, ms)
+        if rec.qualified not in self.loadout and self.config.settings.expose == "loadout":
+            self.loadout.append(rec.qualified)
+            if self.on_loadout_change:
+                await self.on_loadout_change([rec.qualified])
+        return CallOutcome(result, rec.qualified, ms, red.original_chars, red.reduced_chars)
+
+    def loadout_records(self) -> list[ToolRecord]:
+        return [r for q in self.loadout if (r := self.catalog.get(q))]
+
+    def shortcuts(self) -> list[dict[str, Any]]:
+        return [
+            {"steps": list(seq), "times_seen": n}
+            for seq, n in self.usage.frequent_sequences()
+            if all(s in self.catalog for s in seq)
+        ][:10]
+
+
+def _shape(schema: dict[str, Any], depth: int = 0) -> Any:
+    """A compact picture of what a tool returns ("return-shape hint")."""
+    t = schema.get("type")
+    if depth > 2:
+        return t or "any"
+    if t == "object" and "properties" in schema:
+        return {k: _shape(v, depth + 1) for k, v in list(schema["properties"].items())[:12]}
+    if t == "array" and isinstance(schema.get("items"), dict):
+        return [_shape(schema["items"], depth + 1)]
+    return t or "any"

@@ -1,0 +1,166 @@
+"""Command line: ``quiver serve | search | status | eval | init``."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from pathlib import Path
+
+import anyio
+
+from quiver import __version__
+from quiver.config import Config, load_config
+
+SAMPLE = """\
+# Quiver configuration. Every server below sits behind the gateway; your agent sees only
+# Quiver's four meta-tools plus whatever it loads for the task at hand.
+servers:
+  filesystem:
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "${HOME}/projects"]
+  # github:
+  #   command: npx
+  #   args: ["-y", "@modelcontextprotocol/server-github"]
+  #   env: { GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_TOKEN}" }
+  # sentry:
+  #   url: https://mcp.sentry.dev/mcp
+  #   headers: { Authorization: "Bearer ${SENTRY_TOKEN}" }
+
+settings:
+  expose: loadout          # loadout (recommended) | meta | all
+  max_tools: 8
+  dense: { backend: fastembed }   # needs: pip install 'quiver-mcp[dense]'; or backend: none
+  result_budget_chars: 12000
+"""
+
+
+def _config(args) -> Config:
+    if getattr(args, "demo", False):
+        from quiver.demo import demo_servers
+
+        cfg = load_config(args.config) if args.config else Config()
+        cfg.servers = demo_servers()
+        return cfg
+    return load_config(args.config)
+
+
+def cmd_serve(args) -> None:
+    from quiver.server import QuiverServer
+
+    server = QuiverServer(_config(args))
+    if args.http:
+        host, _, port = args.http.rpartition(":")
+        server.run("streamable-http", host=host or "127.0.0.1", port=int(port))
+    else:
+        server.run("stdio")
+
+
+def cmd_search(args) -> None:
+    from quiver.gateway import Gateway
+
+    async def go():
+        async with Gateway(_config(args)) as gw:
+            out = await gw.find(args.task, max_tools=args.k, load=False, explain=True, session="cli")
+            if args.json:
+                print(json.dumps(out, indent=1))
+                return
+            print(f"{len(gw.catalog)} tools indexed ({gw.retriever.mode}). Loadout for: {args.task}\n")
+            for i, t in enumerate(out["tools"], 1):
+                print(f"{i:2}. {t['name']:42} {'; '.join(t['why'])}")
+                print(f"    {t['description'][:110]}")
+
+    anyio.run(go)
+
+
+def cmd_status(args) -> None:
+    from quiver.gateway import Gateway
+
+    async def go():
+        async with Gateway(_config(args)) as gw:
+            for s in gw.pool.status():
+                mark = "ok " if s["healthy"] else "ERR"
+                print(f"[{mark}] {s['server']:20} {s['kind']:9} {s['tools']:4} tools  {s['error'] or ''}")
+            for f in gw.findings:
+                print(f"  {f.level.upper():6} {f.tool}: {f.reason}")
+            if gw.blocked:
+                print(f"Blocked (failed the safety screen): {', '.join(sorted(gw.blocked))}")
+            sc = gw.shortcuts()
+            if sc:
+                print("\nRepeated sequences (shortcut candidates):")
+                for x in sc:
+                    print(f"  {x['times_seen']}x  {' -> '.join(x['steps'])}")
+
+    anyio.run(go)
+
+
+def cmd_eval(args) -> None:
+    from quiver import evals
+    from quiver.retrieval.hybrid import HybridRetriever
+
+    retr = None
+    if args.dense:
+        from quiver.retrieval.dense import DenseIndex, FastEmbedder
+
+        retr = HybridRetriever(DenseIndex(FastEmbedder()))
+    sets = {"tuned": evals.TASKS, "heldout": evals.HELDOUT}
+    for label, tasks in sets.items():
+        print(f"\n{label} set ({len(tasks)} multi-step tasks), budget k={args.k}")
+        for s in evals.run(args.k, retr, tasks):
+            print(f"  {s.name:52} complete {s.complete:4.0%}   recall {s.recall:4.0%}   tools {s.mean_tools:.1f}")
+
+
+def cmd_init(args) -> None:
+    p = Path(args.path)
+    if p.exists() and not args.force:
+        sys.exit(f"{p} exists (use --force to overwrite)")
+    p.write_text(SAMPLE)
+    print(f"Wrote {p}. Add your servers, then run: quiver status")
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(prog="quiver", description="Smart MCP tool-loadout gateway")
+    ap.add_argument("--version", action="version", version=f"quiver {__version__}")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def common(p):
+        p.add_argument("-c", "--config", help="path to quiver.yaml")
+        p.add_argument("--demo", action="store_true", help="use the built-in demo fleet (9 fake servers)")
+
+    p = sub.add_parser("serve", help="run the gateway (stdio by default)")
+    common(p)
+    p.add_argument("--http", metavar="HOST:PORT", help="serve Streamable HTTP instead of stdio")
+    p.set_defaults(fn=cmd_serve)
+
+    p = sub.add_parser("search", help="show the loadout Quiver would pick for a task")
+    common(p)
+    p.add_argument("task")
+    p.add_argument("-k", type=int, default=8)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_search)
+
+    p = sub.add_parser("status", help="check upstream servers, safety findings and shortcuts")
+    common(p)
+    p.set_defaults(fn=cmd_status)
+
+    p = sub.add_parser("eval", help="run the built-in multi-step benchmark")
+    p.add_argument("-k", type=int, default=8)
+    p.add_argument("--dense", action="store_true", help="include the dense path (needs fastembed)")
+    p.set_defaults(fn=cmd_eval)
+
+    p = sub.add_parser("init", help="write a starter quiver.yaml")
+    p.add_argument("path", nargs="?", default="quiver.yaml")
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(fn=cmd_init)
+
+    args = ap.parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO if args.verbose else logging.WARNING, stream=sys.stderr, format="%(levelname)s %(message)s"
+    )
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()

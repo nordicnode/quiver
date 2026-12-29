@@ -1,0 +1,37 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "quiver-mcp"
+version = "0.1.0"
+description = "A smart MCP gateway that hands your agent the right tools for the whole task, and nothing else."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+authors = [{ name = "Mikey Bailey" }]
+dependencies = [
+  "mcp>=2.4,<3",
+  "pyyaml>=6",
+  "anyio>=4",
+]
+
+[project.optional-dependencies]
+dense = ["fastembed>=0.10"]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.6"]
+
+[project.scripts]
+quiver = "quiver.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/quiver"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"

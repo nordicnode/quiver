@@ -1,0 +1,89 @@
+"""A small, dependency-free BM25 index with field weighting.
+
+Fields are weighted by repetition, which is the standard BM25F approximation: a tool's
+name counts three times, its parameter names twice, everything else once. Parameters
+follow the SIGOPS ATC 2026 MCP Gateway (k1=1.2, b=0.75).
+"""
+
+from __future__ import annotations
+
+import math
+from collections import Counter
+from dataclasses import dataclass
+
+from quiver.catalog import ToolRecord
+from quiver.text import expand_query, tokenize
+
+FIELD_WEIGHTS = {"name": 3, "server": 1, "params": 2, "description": 1, "param_desc": 1, "expansions": 1}
+
+
+def tool_tokens(rec: ToolRecord) -> list[str]:
+    fields = {
+        "name": rec.name + " " + (rec.title or ""),
+        "server": rec.server,
+        "params": " ".join(rec.param_names),
+        "description": rec.description or "",
+        "param_desc": rec.param_descriptions(),
+        "expansions": " ".join(rec.expansions),
+    }
+    toks: list[str] = []
+    for f, text in fields.items():
+        t = tokenize(text)
+        toks.extend(t * FIELD_WEIGHTS[f])
+    return toks
+
+
+@dataclass
+class _Doc:
+    key: str
+    tf: Counter
+    length: int
+
+
+class BM25Index:
+    def __init__(self, k1: float = 1.2, b: float = 0.75) -> None:
+        self.k1, self.b = k1, b
+        self._docs: list[_Doc] = []
+        self._df: Counter = Counter()
+        self._avgdl = 0.0
+
+    def build(self, records: list[ToolRecord]) -> None:
+        self._docs = []
+        self._df = Counter()
+        for r in records:
+            toks = tool_tokens(r)
+            tf = Counter(toks)
+            self._docs.append(_Doc(r.qualified, tf, len(toks)))
+            self._df.update(tf.keys())
+        self._avgdl = (sum(d.length for d in self._docs) / len(self._docs)) if self._docs else 0.0
+
+    def _idf(self, term: str) -> float:
+        n = len(self._docs)
+        df = self._df.get(term, 0)
+        return math.log(1 + (n - df + 0.5) / (df + 0.5))
+
+    def search(self, query: str, limit: int = 120, expand: bool = True) -> list[tuple[str, float]]:
+        q = tokenize(query)
+        weights: dict[str, float] = {}
+        for t in q:
+            weights[t] = weights.get(t, 0.0) + 1.0
+        if expand:
+            # Lexicon expansions count half as much as the user's own words.
+            for t in tokenize(expand_query(query))[len(q):]:
+                if t not in weights:
+                    weights[t] = 0.5
+        if not weights or not self._docs:
+            return []
+        scores: list[tuple[str, float]] = []
+        for d in self._docs:
+            s = 0.0
+            for term, w in weights.items():
+                f = d.tf.get(term)
+                if not f:
+                    continue
+                denom = f + self.k1 * (1 - self.b + self.b * d.length / (self._avgdl or 1))
+                s += w * self._idf(term) * (f * (self.k1 + 1)) / denom
+            if s > 0:
+                scores.append((d.key, s))
+        scores.sort(key=lambda x: (-x[1], x[0]))
+        return scores[:limit]

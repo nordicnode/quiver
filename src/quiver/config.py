@@ -1,0 +1,132 @@
+"""Configuration: ``quiver.yaml``.
+
+```yaml
+servers:
+  github:
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-github"]
+    env: { GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_TOKEN}" }
+  sentry:
+    url: https://mcp.sentry.dev/mcp
+    headers: { Authorization: "Bearer ${SENTRY_TOKEN}" }
+
+settings:
+  expose: loadout        # loadout | meta | all
+  max_tools: 8
+  pinned: [github__get_me]
+  dense: { backend: fastembed, model: BAAI/bge-small-en-v1.5 }   # or backend: none
+  result_budget_chars: 12000
+  policies:
+    github__list_issues: { fields: [number, title, state, user.login], max_items: 30 }
+```
+
+``${VAR}`` and ``${VAR:-default}`` are expanded from the environment.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+_VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+
+
+def _expand(value: Any) -> Any:
+    if isinstance(value, str):
+        return _VAR.sub(lambda m: os.environ.get(m.group(1), m.group(2) or ""), value)
+    if isinstance(value, list):
+        return [_expand(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _expand(v) for k, v in value.items()}
+    return value
+
+
+@dataclass
+class ServerConfig:
+    name: str
+    command: str | None = None
+    args: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    cwd: str | None = None
+    url: str | None = None
+    headers: dict[str, str] = field(default_factory=dict)
+    enabled: bool = True
+    # In-process server object (tests and embedding only).
+    instance: Any = None
+
+    @property
+    def kind(self) -> str:
+        if self.instance is not None:
+            return "inprocess"
+        if self.url:
+            return "http"
+        if self.command:
+            return "stdio"
+        raise ValueError(f"server {self.name!r} needs a command or a url")
+
+
+@dataclass
+class Settings:
+    expose: str = "loadout"
+    max_tools: int = 8
+    pinned: list[str] = field(default_factory=list)
+    dense_backend: str = "none"
+    dense_model: str | None = None
+    result_budget_chars: int = 12_000
+    policies: dict[str, dict[str, Any]] = field(default_factory=dict)
+    data_dir: Path = field(default_factory=lambda: Path(os.environ.get("QUIVER_HOME", "~/.quiver")).expanduser())
+    call_timeout_s: float = 120.0
+
+
+@dataclass
+class Config:
+    servers: list[ServerConfig] = field(default_factory=list)
+    settings: Settings = field(default_factory=Settings)
+
+
+def load_config(path: str | Path | None) -> Config:
+    if path is None:
+        for cand in ("quiver.yaml", "quiver.yml", Path("~/.quiver/quiver.yaml").expanduser()):
+            if Path(cand).exists():
+                path = cand
+                break
+    if path is None:
+        return Config()
+    raw = _expand(yaml.safe_load(Path(path).read_text()) or {})
+    servers = []
+    for name, spec in (raw.get("servers") or {}).items():
+        spec = spec or {}
+        servers.append(
+            ServerConfig(
+                name=name,
+                command=spec.get("command"),
+                args=[str(a) for a in spec.get("args", [])],
+                env={k: str(v) for k, v in (spec.get("env") or {}).items()},
+                cwd=spec.get("cwd"),
+                url=spec.get("url"),
+                headers={k: str(v) for k, v in (spec.get("headers") or {}).items()},
+                enabled=spec.get("enabled", True),
+            )
+        )
+    s = raw.get("settings") or {}
+    dense = s.get("dense") or {}
+    settings = Settings(
+        expose=s.get("expose", "loadout"),
+        max_tools=int(s.get("max_tools", 8)),
+        pinned=list(s.get("pinned", [])),
+        dense_backend=dense.get("backend", "none"),
+        dense_model=dense.get("model"),
+        result_budget_chars=int(s.get("result_budget_chars", 12_000)),
+        policies=s.get("policies") or {},
+        call_timeout_s=float(s.get("call_timeout_s", 120)),
+    )
+    if s.get("data_dir"):
+        settings.data_dir = Path(s["data_dir"]).expanduser()
+    if settings.expose not in ("loadout", "meta", "all"):
+        raise ValueError("settings.expose must be loadout, meta or all")
+    return Config(servers=servers, settings=settings)

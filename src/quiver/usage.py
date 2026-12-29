@@ -1,0 +1,167 @@
+"""Usage memory: what you actually call, together, in what order, for which requests.
+
+Everything stays in one local SQLite file. Nothing leaves the machine. The planner uses it
+three ways:
+
+* **companions**: tools you tend to call in the same session as tools already chosen;
+* **next steps**: tools you tend to call right after a given tool;
+* **learned queries**: requests that previously led to a tool being called, so a similar
+  request finds that tool even if its description never mentions your words.
+
+It also mines repeated call sequences, which become shortcut (macro) suggestions.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+import time
+from collections import Counter
+from pathlib import Path
+
+from quiver.text import tokenize
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS calls (
+  id INTEGER PRIMARY KEY, ts REAL NOT NULL, session TEXT NOT NULL, tool TEXT NOT NULL,
+  ok INTEGER NOT NULL, result_bytes INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS calls_session ON calls(session, id);
+CREATE TABLE IF NOT EXISTS queries (
+  id INTEGER PRIMARY KEY, ts REAL NOT NULL, session TEXT NOT NULL, query TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS queries_session ON queries(session, id);
+CREATE TABLE IF NOT EXISTS learned (
+  tool TEXT NOT NULL, query TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (tool, query)
+);
+"""
+
+
+class UsageStore:
+    def __init__(self, path: Path | str = ":memory:") -> None:
+        if path != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(str(path), check_same_thread=False)
+        self._db.executescript(SCHEMA)
+        self._lock = threading.Lock()
+
+    # ---------- writes ----------
+    def record_query(self, session: str, query: str) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO queries(ts, session, query) VALUES (?,?,?)", (time.time(), session, query)
+            )
+            self._db.commit()
+
+    def record_call(self, session: str, tool: str, ok: bool, result_bytes: int = 0, ms: int = 0) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO calls(ts, session, tool, ok, result_bytes, ms) VALUES (?,?,?,?,?,?)",
+                (time.time(), session, tool, int(ok), result_bytes, ms),
+            )
+            if ok:
+                # Credit the most recent request in this session (within 30 minutes) with this tool.
+                row = self._db.execute(
+                    "SELECT query FROM queries WHERE session=? AND ts>? ORDER BY id DESC LIMIT 1",
+                    (session, time.time() - 1800),
+                ).fetchone()
+                if row:
+                    self._db.execute(
+                        "INSERT INTO learned(tool, query, n) VALUES (?,?,1) "
+                        "ON CONFLICT(tool, query) DO UPDATE SET n=n+1",
+                        (tool, row[0]),
+                    )
+            self._db.commit()
+
+    # ---------- reads ----------
+    def _sessions(self, limit: int = 500) -> list[list[str]]:
+        rows = self._db.execute(
+            "SELECT session, tool FROM calls WHERE ok=1 AND session IN "
+            "(SELECT session FROM calls GROUP BY session ORDER BY MAX(id) DESC LIMIT ?) ORDER BY id",
+            (limit,),
+        ).fetchall()
+        seqs: dict[str, list[str]] = {}
+        for s, t in rows:
+            seqs.setdefault(s, []).append(t)
+        return list(seqs.values())
+
+    def call_count(self) -> int:
+        return self._db.execute("SELECT COUNT(*) FROM calls").fetchone()[0]
+
+    def companions(self, tools: list[str], limit: int = 5) -> list[tuple[str, float]]:
+        """Tools that co-occur in sessions with ``tools`` (lift-style score in 0..1)."""
+        chosen = set(tools)
+        if not chosen:
+            return []
+        co: Counter = Counter()
+        base = 0
+        for seq in self._sessions():
+            s = set(seq)
+            if s & chosen:
+                base += 1
+                for t in s - chosen:
+                    co[t] += 1
+        if not base:
+            return []
+        return [(t, n / base) for t, n in co.most_common(limit) if n >= 2]
+
+    def next_steps(self, tool: str, limit: int = 3) -> list[tuple[str, float]]:
+        nxt: Counter = Counter()
+        total = 0
+        for seq in self._sessions():
+            for a, b in zip(seq, seq[1:]):
+                if a == tool and b != tool:
+                    nxt[b] += 1
+                    total += 1
+        return [(t, n / total) for t, n in nxt.most_common(limit) if n >= 2] if total else []
+
+    def learned(self, query: str, limit: int = 5) -> list[tuple[str, float]]:
+        """Tools previously called after requests similar to ``query`` (token Jaccard x log count)."""
+        q = set(tokenize(query))
+        if not q:
+            return []
+        scores: dict[str, float] = {}
+        for tool, past, n in self._db.execute("SELECT tool, query, n FROM learned"):
+            p = set(tokenize(past))
+            if not p:
+                continue
+            j = len(q & p) / len(q | p)
+            if j >= 0.34:
+                scores[tool] = max(scores.get(tool, 0.0), j * min(1.0, 0.5 + 0.25 * n))
+        return sorted(scores.items(), key=lambda x: -x[1])[:limit]
+
+    def frequent_sequences(self, min_count: int = 3, max_len: int = 4) -> list[tuple[tuple[str, ...], int]]:
+        """Repeated runs of 2..max_len consecutive distinct calls, longest and commonest first."""
+        grams: Counter = Counter()
+        for seq in self._sessions():
+            for n in range(2, max_len + 1):
+                for i in range(len(seq) - n + 1):
+                    g = tuple(seq[i : i + n])
+                    if len(set(g)) == n:
+                        grams[g] += 1
+        found = [(g, c) for g, c in grams.items() if c >= min_count]
+        # Drop a gram when a longer gram containing it is just as common.
+        keep = []
+        for g, c in found:
+            if not any(len(h) > len(g) and c2 >= c and _contains(h, g) for h, c2 in found):
+                keep.append((g, c))
+        keep.sort(key=lambda x: (-len(x[0]) * x[1], x[0]))
+        return keep
+
+    def stats(self) -> dict:
+        rows = self._db.execute(
+            "SELECT tool, COUNT(*), SUM(ok), AVG(ms), SUM(result_bytes) FROM calls GROUP BY tool "
+            "ORDER BY COUNT(*) DESC LIMIT 50"
+        ).fetchall()
+        return {
+            "calls": self.call_count(),
+            "tools": [
+                {"tool": t, "calls": n, "ok": ok, "avg_ms": round(ms or 0), "result_bytes": b}
+                for t, n, ok, ms, b in rows
+            ],
+        }
+
+
+def _contains(h: tuple, g: tuple) -> bool:
+    n = len(g)
+    return any(h[i : i + n] == g for i in range(len(h) - n + 1))
