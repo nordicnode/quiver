@@ -60,6 +60,9 @@ class CallOutcome:
     ms: int
     original_chars: int
     reduced_chars: int
+    # The upstream's own result before reduction ({"content", "structuredContent"?}). Pipelines
+    # wire later steps from it, so an item the reducer cut for the model can still be referenced.
+    raw: dict[str, Any] | None = None
 
 
 class Gateway:
@@ -313,7 +316,7 @@ class Gateway:
         self.usage.record_call(session, rec.qualified, not raw.get("isError"), red.original_chars, ms,
                                arguments=arguments or {}, result=raw)
         if memo_key and not raw.get("isError"):
-            self._memo[memo_key] = (self.clock(), copy.deepcopy(result), copy.deepcopy(raw.get("content", [])))
+            self._memo[memo_key] = (self.clock(), copy.deepcopy(result), copy.deepcopy(raw))
             self._memo.move_to_end(memo_key)
             self.memo_stats["stored"] += 1
             while len(self._memo) > self.memo_max:
@@ -322,10 +325,10 @@ class Gateway:
             self.loadout.append(rec.qualified)
             if self.on_loadout_change:
                 await self.on_loadout_change([rec.qualified])
-        return CallOutcome(result, rec.qualified, ms, red.original_chars, red.reduced_chars)
+        return CallOutcome(result, rec.qualified, ms, red.original_chars, red.reduced_chars, raw=raw)
 
     def _memo_answer(self, rec: ToolRecord, arguments, session: str, hit) -> CallOutcome:
-        at, stored, raw_content = hit
+        at, stored, raw = hit
         self.memo_stats["hits"] += 1
         result = copy.deepcopy(stored)
         age = max(0, int(self.clock() - at))
@@ -333,10 +336,10 @@ class Gateway:
             "type": "text",
             "text": f"[quiver: same call {age}s ago; this is that result, not fetched again.]",
         }]
-        nudge = self.loop_guard.check(session, rec.qualified, arguments or {}, raw_content, self.loadout)
+        nudge = self.loop_guard.check(session, rec.qualified, arguments or {}, raw.get("content", []), self.loadout)
         if nudge:
             result["content"].append({"type": "text", "text": nudge})
-        return CallOutcome(result, rec.qualified, 0, 0, 0)
+        return CallOutcome(result, rec.qualified, 0, 0, 0, raw=copy.deepcopy(raw))
 
     def _forget_session(self, session: str) -> None:
         stale = [k for k in self._memo if k[0] == session]
