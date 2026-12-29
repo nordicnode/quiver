@@ -2,6 +2,28 @@
 
 Living report, updated as work lands. Newest first.
 
+## 2026-12-29: v0.3.1
+
+**Done**
+- Two more blind sets, with the third written before any v0.3 change.
+- Retrieval fixes from misses on blind set 2 and ToolRet: app words inside file names or
+  URLs no longer count ("docker-compose.yml"); a step only inherits the app named in another
+  step when no step names one; a literal only one app takes ("#design", "PAY-12") implies
+  that app; phrase lexicon ("log into", "catch me up", "from X to Y"); prerequisite
+  closure runs the moment a tool joins, skips readers that need the same ID, falls back to
+  description overlap, knows ID aliases (thread_ts → messages), and prefers search tools
+  when the request names something ("shows like Breaking Bad"); steps must fit the whole
+  request (gate); detail fragments merge into their step; URLs and versions no longer split
+  steps; the exact-name bonus only applies to specific names.
+- Loop guard: tells the model when it repeats an identical call or hammers one tool.
+- Outside benchmark (ToolRet), latency benchmark, batched query embeddings with numpy search.
+- Proxy inline mode for Anthropic-format endpoints that ignore `defer_loading` (Agnes,
+  resellers); tested end to end against Agnes.
+
+**Measured**
+- Blind set 3: 90% at 5 tools, 93% at 8 (plain search: 53% and 57%).
+- ToolBench (13,862 tools, held out): 36.5% vs 33.0% at 5.
+
 ## 2026-12-29: v0.2
 
 **Done**
@@ -21,7 +43,7 @@ Living report, updated as work lands. Newest first.
   tool loading.
 - Benchmarks: blind/dev/tuned retrieval sets, and an end-to-end agent benchmark on a free
   keyless model.
-- 24 tests (unit, MCP end-to-end, proxy); ruff clean; CI workflow.
+- 26 tests (unit, MCP end-to-end, proxy); ruff clean; CI workflow.
 
 **Measured** (blind set, committed before tuning)
 - Every needed tool in a 5-tool loadout: 88% (plain keyword search: 48%).

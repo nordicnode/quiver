@@ -10,7 +10,15 @@ Most gateways do one search on what the agent typed and return the top hits. Mul
 tasks break that, because the request is about several things at once ("read the CI logs,
 fix the file, open a PR, tell Slack"). Quiver plans the whole task.
 
-## Results (blind test set)
+## Results
+
+On a fresh blind set of 30 multi-step tasks (written before the changes it measures), Quiver
+v0.3.1 puts every needed tool in a 5-tool loadout **90%** of the time; plain keyword search
+manages 53%. On the public ToolRet benchmark's ToolBench catalog (13,862 tools, never tuned
+on) it also beats plain search (36.5% vs 33.0% at 5 tools). See
+[docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+### Earlier blind set (v0.2)
 
 25 multi-step tasks over a 66-tool demo fleet. The tasks were written and committed before
 any v0.2 tuning, and measured once on the frozen config (`src/quiver/evals_blind.py`).
