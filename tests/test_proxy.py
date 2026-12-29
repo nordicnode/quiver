@@ -278,3 +278,23 @@ async def test_native_and_inline_non_streamed_answers_keep_words_written_before_
              "messages": [{"role": "user", "content": "restart docker web"}]})
         assert [b["type"] for b in out["content"]] == ["text", "tool_use"], mode
         assert out["content"][0]["text"] == "Let me look." and out["content"][1]["name"] == "docker__restart_container"
+
+
+# ---------------------------------------------------------------- out of search rounds (#22)
+
+async def test_native_and_inline_out_of_rounds_end_in_words_not_a_search_call():
+    from quiver.proxy import MAX_SEARCH_ROUNDS, NO_TOOLS
+
+    for mode in ("native", "inline"):
+        seen = []
+
+        async def upstream(body, headers, seen=seen):  # a model that never stops searching
+            seen.append(body)
+            return {"role": "assistant", "stop_reason": "tool_use", "content": [
+                {"type": "tool_use", "id": f"s{len(seen)}", "name": SEARCH_TOOL, "input": {"task": "find a tool"}}]}
+
+        out = await LoadoutProxy(transport=upstream, mode=mode).messages(
+            {"model": "m", "max_tokens": 9, "tools": _client_tools(), "messages": [{"role": "user", "content": "x"}]})
+        assert out["stop_reason"] == "end_turn", mode
+        assert out["content"] == [{"type": "text", "text": NO_TOOLS}], mode
+        assert len(seen) == MAX_SEARCH_ROUNDS + 1

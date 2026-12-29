@@ -808,7 +808,7 @@ class LoadoutProxy:
         the model wrote in a search round open the client's message, as when streamed."""
         resp: dict[str, Any] = {}
         earlier: list[dict[str, Any]] = []
-        for _ in range(MAX_SEARCH_ROUNDS + 1):
+        for rnd in range(MAX_SEARCH_ROUNDS + 1):
             if check:
                 check.next_request(work)
             resp = await self._send(work, headers)
@@ -824,9 +824,16 @@ class LoadoutProxy:
                 # calls to the client and drop the search (its loads are not needed yet).
                 return self._with_earlier({**resp, "content": [b for b in content if b.get("name") != SEARCH_TOOL]},
                                           earlier)
+            if rnd == MAX_SEARCH_ROUNDS:
+                # Out of rounds and still searching: the client has no search tool, so end in
+                # words instead of handing it a call it cannot run.
+                shape = AnthropicShape()
+                msg = shape.ensure_text(self._with_earlier(
+                    {**resp, "content": [b for b in content if b.get("name") != SEARCH_TOOL]}, earlier), NO_TOOLS)
+                return {**msg, "stop_reason": "end_turn"}
             earlier.append({"role": "assistant", "content": content})
             work = await nxt(work, content, searches)
-        return resp
+        raise AssertionError("unreachable")
 
     @staticmethod
     def _with_earlier(resp: dict[str, Any], earlier: list[dict[str, Any]]) -> dict[str, Any]:
