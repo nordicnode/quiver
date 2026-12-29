@@ -152,3 +152,55 @@ hold against main:
 
 Otherwise ship it opt-in behind `QUIVER_FUSION=learned` with `rrf` the default. Every number,
 wins and losses, is reported either way.
+
+## Amendment 1 (2026-12-29, dev only, before any blind run)
+
+**Probability scale vs the relative `floor`.** The first dev runs with the planner's `floor` at
+its default 0.35 showed the learned path's loadouts cut short: on ToolRet dev at k=10 the mean
+loadout length fell from 9.6 (rrf) to 5.3 on restgpt-spotify and from 9.8 to 6.4 on
+restgpt-tmdb, because sigmoid probabilities fall off much faster than RRF scores (rank 14 of a
+list is ~0.7 of the top score in RRF, far less as a probability), so `fill`'s
+`s < floor * top` check stopped adding deeper picks. This was predicted in the pre-registration
+as the one dev-only correction to make if the probability scale interacted badly with `floor`.
+
+**Correction.** For the learned path the relative floor is disabled (`floor = 0.0` when
+`fusion == "learned"`); the `rrf` path keeps `floor = 0.35` unchanged. On dev the learned path
+is identical for floors 0, 0.02, 0.05, 0.1 and 0.15 (summed ToolRet dev complete@5 + @10 =
+595.7), drops at 0.2 (593.2) and at 0.25 (565.9); 0.0 is chosen (ties broken by the smaller
+floor). No other planner logic changed.
+
+**λ selection on dev** (grid `{0.1, 1.0, 10.0, 100.0}`, floor = 0 for learned, summed ToolRet
+dev complete@5 + @10): 0.1 → 592.2, 1.0 → 593.7, 10.0 → 594.2, 100.0 → 595.7. **λ = 100 is
+chosen.** (For the record, the same grid before the floor correction at λ = 100 scored 536.9
+with the default floor 0.35.)
+
+Frozen weights at λ = 100 (59,750 candidate rows, 2,549 positives):
+
+| weight | bias | rank | lexical | app | task_app | literal | literal_rank |
+|---|---|---|---|---|---|---|---|
+| value | −5.8360 | 2.1607 | 1.8498 | 0.2404 | 0.0691 | 0.1958 | 0.2940 |
+
+**Defect checks on dev (frozen weights, learned path):**
+
+1. `"cancel tomorrow's standup."` on the demo fleet with example requests: learned ranks
+   `calendar__delete_event` first (score 0.0728) ahead of `calendar__list_events` (0.0464) and
+   `calendar__update_event` (0.0351); the loadout is `delete_event` then `list_events`
+   (prerequisite closure). Under rrf the loadout began `list_events, update_event,
+   find_free_time, delete_event` — the time-entity bonus no longer beats the much stronger
+   lexical match.
+2. `app` weight 0.2404 is smaller than both base-ranking weights: `rank` 2.1607 and `lexical`
+   1.8498.
+
+**Dev numbers, keyword-only** (main rrf at b71c34a → learned λ=100 floor=0):
+
+| Set | main C@5/C@10 (R@5/R@10) | learned C@5/C@10 (R@5/R@10) |
+|---|---|---|
+| restgpt-tmdb | 46.3/57.4 (65.1/73.5) | 46.3/57.4 (65.7/73.5) |
+| restgpt-spotify | 30.0/57.5 (66.0/82.9) | 30.0/57.5 (66.0/82.9) |
+| taskbench-daily | 82.5/95.0 (94.8/98.1) | 82.5/95.0 (94.8/98.1) |
+| ultratool | 26.0/46.0 (46.5/65.0) | 25.0/45.0 (45.5/64.7) |
+| apigen | 75.0/81.5 (79.4/84.9) | 75.5/81.5 (80.2/84.8) |
+| demo heldout @3/5/8 | 70/90/100 | 80/95/100 |
+| demo tuned @3/5/8 | 68/84/96 | 64/92/100 |
+
+Frozen for the blind run; blind sets have not been run.
