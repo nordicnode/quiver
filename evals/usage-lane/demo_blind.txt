@@ -1,0 +1,20 @@
+
+blind: 25 tasks
+  main                         @3   68%  @5   84%  @8   92%   (identical to main)
+  lane, empty memory           @3   68%  @5   84%  @8   92%   (identical to main)
+  lane, ToolBench log seeded   @3   68%  @5   84%  @8   92%   (identical to main)
+
+blind2: 30 tasks
+  main                         @3   60%  @5   80%  @8   87%   (identical to main)
+  lane, empty memory           @3   60%  @5   80%  @8   87%   (identical to main)
+  lane, ToolBench log seeded   @3   60%  @5   80%  @8   87%   (identical to main)
+
+blind3: 30 tasks
+  main                         @3   80%  @5   93%  @8   97%   (identical to main)
+  lane, empty memory           @3   80%  @5   93%  @8   97%   (identical to main)
+  lane, ToolBench log seeded   @3   80%  @5   93%  @8   97%   (identical to main)
+
+blind4: 20 tasks
+  main                         @3   80%  @5   90%  @8   95%   (identical to main)
+  lane, empty memory           @3   80%  @5   90%  @8   95%   (identical to main)
+  lane, ToolBench log seeded   @3   80%  @5   90%  @8   95%   (identical to main)

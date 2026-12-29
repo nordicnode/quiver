@@ -1,0 +1,18 @@
+lane m=20 feature=vote fusion=slots-2; main precision @5 [0.476, 0.206, 0.196, 0.167, 0.097]
+
+all: 400 requests
+  BM25                     @5 complete  30.5 recall  49.6   @10 complete  41.0 recall  58.1
+  main (keyword planner)   @5 complete  31.5 recall  50.4   @10 complete  43.8 recall  60.5
+  main + usage lane        @5 complete  34.8 recall  54.3   @10 complete  49.5 recall  66.5
+
+seen (every tool in logs): 138 requests
+  BM25                     @5 complete  26.1 recall  47.7   @10 complete  36.2 recall  56.5
+  main (keyword planner)   @5 complete  26.8 recall  50.3   @10 complete  38.4 recall  59.3
+  main + usage lane        @5 complete  50.0 recall  70.2   @10 complete  59.4 recall  76.6
+
+unseen (some tool never logged): 262 requests
+  BM25                     @5 complete  32.8 recall  50.6   @10 complete  43.5 recall  59.0
+  main (keyword planner)   @5 complete  34.0 recall  50.4   @10 complete  46.6 recall  61.1
+  main + usage lane        @5 complete  26.7 recall  45.9   @10 complete  44.3 recall  61.2
+
+rankings changed by the lane: 794 of 800
