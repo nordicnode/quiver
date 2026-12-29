@@ -206,7 +206,7 @@ async def test_unknown_tool_and_mixed_turn():
     proxy = LoadoutProxy(mode="pinned", transport=upstream)
     out = await proxy.messages({"tools": _anthropic_tools(), "messages": [{"role": "user", "content": TASK}]})
     assert [(b["id"], b["name"]) for b in out["content"]] == [("c", "docker__restart_container")]
-    turn = next(iter(proxy.ledger._turns.values()))
+    turn = proxy.ledger.turns()[0]
     assert [b["name"] for b in turn.assistant["content"]] == [CALL_TOOL]  # upstream record matches
 
 
@@ -272,3 +272,16 @@ async def test_non_streamed_and_streamed_pinned_answers_carry_the_same_words():
         await proxy.chat_completions(nxt)
         assert proxy.stats["ledger_hits"] == 1
         assert_prefix_chain(seen[1:])
+
+
+def test_ledger_is_bounded_by_size_as_well_as_entries():
+    from quiver.pinned import Ledger, Turn
+
+    big = [{"role": "user", "content": "x" * 10_000}]
+    ledger = Ledger(capacity=1000, max_bytes=50_000)
+    for i in range(20):
+        ledger.put(f"k{i}", Turn(big, {"role": "assistant", "content": "ok"}))
+    assert len(ledger) == 4 and ledger.bytes <= 50_000
+    assert ledger.get("k19") is not None and ledger.get("k0") is None  # the oldest went first
+    ledger.put("k19", Turn([], {"role": "assistant", "content": "ok"}))  # replacing frees its size
+    assert ledger.bytes < 40_000

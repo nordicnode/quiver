@@ -328,7 +328,8 @@ def place_breakpoints(out: dict[str, Any], client_count: int) -> int:
 
 @dataclass
 class _InlineState:
-    key: str  # the conversation
+    prefix: str  # content hash of the conversation up to the new assistant message
+    loaded: list[str]  # tools in the tools array, in the order they were loaded
     by_name: dict[str, dict[str, Any]]
     searchable: list[dict[str, Any]]  # tools not loaded yet
 
@@ -514,7 +515,10 @@ class LoadoutProxy:
             raise ValueError(f"mode must be one of {', '.join(MODES)}")
         self.mode_setting = mode
         self.capabilities = capabilities or CapabilityCache()
-        self._loaded: dict[str, list[str]] = {}  # inline: conversation key -> loaded tool names, in order
+        # inline: what was loaded by the end of each assistant message the client was given, by
+        # the content hash of the conversation through it (LRU, like the pinned ledger).
+        self._loaded: OrderedDict[str, tuple[str, ...]] = OrderedDict()
+        self.inline_size = ledger_size
         self.ledger = Ledger(ledger_size)  # pinned: what the upstream saw, per assistant message
         self.resilience = resilience or ResilienceConfig()
         self._http = http  # for tests: a fake HTTP layer (see quiver.resilience.Http)
@@ -653,11 +657,29 @@ class LoadoutProxy:
             self.stats["breakpoints_added"] += place_breakpoints(out, client_breakpoints)
         return out
 
-    @staticmethod
-    def _conv_key(body: dict[str, Any]) -> str:
-        msgs = body.get("messages") or []
-        first = next((m for m in msgs if m.get("role") == "user"), {})
-        return str(hash(json.dumps([body.get("system"), first.get("content")], sort_keys=True, default=str)))
+    def _inline_history(self, body: dict[str, Any]) -> tuple[str, list[str]]:
+        """(content hash of the conversation so far, the tools loaded by its latest assistant
+        message the proxy remembers). Keyed on the whole history, not on how it opens: two
+        conversations that start alike are still two conversations."""
+        shape = AnthropicShape()
+        h = chain(dumps(sorted(str(t.get("name", "")) for t in body.get("tools") or [])), shape.seed(body))
+        loaded: list[str] = []
+        for m in body.get("messages") or []:
+            h = chain(h, shape.canon(m))
+            if shape.is_assistant(m) and h in self._loaded:
+                self._loaded.move_to_end(h)
+                loaded = list(self._loaded[h])
+        return h, loaded
+
+    def _remember_inline(self, state: _InlineState, client_msg: dict[str, Any]) -> None:
+        """Remember what ``state`` loaded, for the conversation once it holds ``client_msg``."""
+        if not state.loaded:
+            return
+        key = chain(state.prefix, AnthropicShape().canon(client_msg))
+        self._loaded[key] = tuple(state.loaded)
+        self._loaded.move_to_end(key)
+        while len(self._loaded) > self.inline_size:
+            self._loaded.popitem(last=False)
 
     @staticmethod
     def _used_in_history(body: dict[str, Any]) -> list[str]:
@@ -670,12 +692,11 @@ class LoadoutProxy:
 
     # ---------------------------------------------------------------- inline
 
-    def rewrite_inline(self, body: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    def rewrite_inline(self, body: dict[str, Any]) -> tuple[dict[str, Any], _InlineState]:
         """Send the search tool, the core tools and what this conversation has loaded so far."""
         tools = body.get("tools") or []
         out = copy.deepcopy(body)
-        key = self._conv_key(body)
-        loaded = self._loaded.setdefault(key, [])
+        prefix, loaded = self._inline_history(body)
         for n in self._used_in_history(body):  # anything already called stays available
             if n not in loaded:
                 loaded.append(n)
@@ -691,7 +712,7 @@ class LoadoutProxy:
         deferrable = [t for t in tools if t.get("name") not in self.core and not _is_server_tool(t)]
         names = ", ".join(sorted(t["name"] for t in deferrable)[:400])
         out["tools"] = canonical([self._search_tool(len(deferrable), names)] + keep)
-        return out, searchable
+        return out, _InlineState(prefix, loaded, {t["name"]: t for t in tools}, searchable)
 
     def _search_tool(self, n: int, names: str, pinned: bool = False) -> dict[str, Any]:
         how = (" They come back with their input schemas; run them with quiver_call." if pinned else "")
@@ -864,19 +885,20 @@ class LoadoutProxy:
         return await self._pinned(shape, body, headers)
 
     async def _messages_inline(self, body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
-        work, searchable = self.rewrite_inline(body)
-        state = _InlineState(self._conv_key(body), {t["name"]: t for t in body.get("tools") or []}, searchable)
+        work, state = self.rewrite_inline(body)
 
         async def nxt(work, content, searches):
             return await self._inline_next(work, content, searches, state)
 
-        return await self._search_loop(work, headers, nxt)
+        resp = await self._search_loop(work, headers, nxt)
+        self._remember_inline(state, {"role": "assistant", "content": resp.get("content") or []})
+        return resp
 
     async def _inline_next(self, work: dict[str, Any], content: list[dict[str, Any]], searches: list[dict[str, Any]],
                      state: _InlineState) -> dict[str, Any]:
         """The next request of an inline search loop: found tools appended to the tool list,
         the search turn and its answer to the messages."""
-        loaded = self._loaded.setdefault(state.key, [])
+        loaded = state.loaded
         results = []
         for b in searches:
             picks = await self._pick(state.searchable, (b.get("input") or {}).get("task") or "", work.get("messages", []))
@@ -1118,8 +1140,7 @@ class LoadoutProxy:
             req = self._pinned_setup(shape, body)
             work, policy = req.work, _PinnedLive(self, shape, req)
         elif mode == "inline":
-            work, searchable = self.rewrite_inline(body)
-            state = _InlineState(self._conv_key(body), {t["name"]: t for t in body.get("tools") or []}, searchable)
+            work, state = self.rewrite_inline(body)
             policy = _InlineLive(self, state)
         else:
             work, policy = self.rewrite(body), _NativeLive(self)
@@ -1255,6 +1276,9 @@ class _InlineLive(_NativeLive):
         if last or self.real or not self.hidden:
             return None
         return await self.proxy._inline_next(work, result.get("content") or [], self._searches(result), self.state)
+
+    def finish(self, result, relay, no_tools):
+        self.proxy._remember_inline(self.state, relay.client_message())
 
 
 class _PinnedLive(_Live):

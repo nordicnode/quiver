@@ -363,27 +363,43 @@ class Turn:
 
 
 class Ledger:
-    """What the upstream saw for each assistant message the client was given (LRU)."""
+    """What the upstream saw for each assistant message the client was given (LRU).
 
-    def __init__(self, capacity: int = 20_000) -> None:
+    Bounded by entries and by size: a turn holds its hidden search answers, schemas included,
+    so a long-lived proxy would otherwise grow to gigabytes. ``max_bytes`` counts each turn as
+    the length of its canonical JSON, measured once when it is stored."""
+
+    def __init__(self, capacity: int = 20_000, max_bytes: int = 256 << 20) -> None:
         self.capacity = capacity
-        self._turns: OrderedDict[str, Turn] = OrderedDict()
+        self.max_bytes = max_bytes
+        self._turns: OrderedDict[str, tuple[Turn, int]] = OrderedDict()
+        self.bytes = 0
 
     @staticmethod
     def key(prefix: str, assistant_canon: str) -> str:
         return _h(prefix, assistant_canon)
 
     def get(self, key: str) -> Turn | None:
-        t = self._turns.get(key)
-        if t is not None:
-            self._turns.move_to_end(key)
-        return t
+        hit = self._turns.get(key)
+        if hit is None:
+            return None
+        self._turns.move_to_end(key)
+        return hit[0]
 
     def put(self, key: str, turn: Turn) -> None:
-        self._turns[key] = turn
-        self._turns.move_to_end(key)
-        while len(self._turns) > self.capacity:
-            self._turns.popitem(last=False)
+        size = len(dumps([turn.before, turn.assistant]))
+        old = self._turns.pop(key, None)
+        if old is not None:
+            self.bytes -= old[1]
+        self._turns[key] = (turn, size)
+        self.bytes += size
+        while self._turns and (len(self._turns) > self.capacity or self.bytes > self.max_bytes):
+            _, (_, n) = self._turns.popitem(last=False)
+            self.bytes -= n
+
+    def turns(self) -> list[Turn]:
+        """Every turn held, oldest first."""
+        return [t for t, _ in self._turns.values()]
 
     def __len__(self) -> int:
         return len(self._turns)

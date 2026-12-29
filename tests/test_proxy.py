@@ -106,10 +106,12 @@ def test_inline_prefix_is_cache_stable():
     tools = [{"name": f"t{i}", "description": f"tool {i}", "input_schema": {"type": "object"}} for i in range(40)]
     proxy = LoadoutProxy(upstream="http://upstream.invalid", mode="inline")
     body = {"model": "m", "messages": [{"role": "user", "content": "hi"}], "tools": tools}
-    first, _ = proxy.rewrite_inline(body)
-    key = proxy._conv_key(body)
-    proxy._loaded[key].extend(["t5", "t9"])
-    second, _ = proxy.rewrite_inline(body)
+    first, state = proxy.rewrite_inline(body)
+    state.loaded.extend(["t5", "t9"])  # what a search in this turn loaded
+    answer = {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}
+    proxy._remember_inline(state, answer)
+    second, _ = proxy.rewrite_inline({**body, "messages": body["messages"] + [answer,
+                                                                             {"role": "user", "content": "more"}]})
     a, b = first["tools"], second["tools"]
     assert json.dumps(a, sort_keys=True) == json.dumps(b[: len(a)], sort_keys=True)
     assert [t["name"] for t in b[len(a):]] == ["t5", "t9"]
@@ -298,3 +300,40 @@ async def test_native_and_inline_out_of_rounds_end_in_words_not_a_search_call():
         assert out["stop_reason"] == "end_turn", mode
         assert out["content"] == [{"type": "text", "text": NO_TOOLS}], mode
         assert len(seen) == MAX_SEARCH_ROUNDS + 1
+
+
+# ---------------------------------------------------------------- inline state per conversation (#24)
+
+async def test_inline_conversations_that_open_alike_do_not_share_loaded_tools():
+    async def upstream(body, headers):
+        last = body["messages"][-1]
+        if len(body["messages"]) == 1:
+            return {"content": [{"type": "tool_use", "id": "s1", "name": SEARCH_TOOL,
+                                 "input": {"task": "restart the crashed docker container"}}], "stop_reason": "tool_use"}
+        if isinstance(last["content"], list) and last["content"][0].get("type") == "tool_result":
+            return {"content": [{"type": "text", "text": "restarted"}], "stop_reason": "end_turn"}
+        return {"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"}
+
+    proxy = LoadoutProxy(transport=upstream, mode="inline")
+    opening = [{"role": "user", "content": "hello"}]
+    body = {"system": "You are an agent.", "tools": _client_tools(), "messages": opening}
+    out = await proxy.messages(body)  # conversation A loads docker tools
+    a_next = {**body, "messages": opening + [{"role": "assistant", "content": out["content"]},
+                                              {"role": "user", "content": "next"}]}
+    work_a, _ = proxy.rewrite_inline(a_next)
+    assert "docker__restart_container" in [t["name"] for t in work_a["tools"]]
+    # Conversation B opens with the same system prompt and first message but went elsewhere.
+    b = {**body, "messages": opening + [{"role": "assistant", "content": [{"type": "text", "text": "Hi!"}]},
+                                        {"role": "user", "content": "next"}]}
+    work_b, _ = proxy.rewrite_inline(b)
+    assert [t["name"] for t in work_b["tools"]] == [SEARCH_TOOL]
+
+
+def test_inline_state_is_bounded():
+    proxy = LoadoutProxy(mode="inline", ledger_size=3)
+    tools = [{"name": f"t{i}", "description": f"tool {i}", "input_schema": {"type": "object"}} for i in range(20)]
+    for i in range(10):
+        _, state = proxy.rewrite_inline({"tools": tools, "messages": [{"role": "user", "content": f"c{i}"}]})
+        state.loaded.append("t1")
+        proxy._remember_inline(state, {"role": "assistant", "content": [{"type": "text", "text": "x"}]})
+    assert len(proxy._loaded) == 3
