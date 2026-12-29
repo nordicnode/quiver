@@ -261,7 +261,7 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("search", help="show the loadout Quiver would pick for a task")
     common(p)
     p.add_argument("task")
-    p.add_argument("-k", type=int, default=8)
+    p.add_argument("-k", type=int, default=None, help="tools to pick (default: settings.max_tools)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_search)
 

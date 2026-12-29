@@ -96,7 +96,8 @@ class QuiverServer(MCPServer):
                 "the tools with their input schemas and loads them into your tool list."
             ),
         )
-        async def quiver_find_tools(task: str, ctx: Context, max_tools: int = 8, explain: bool = False) -> str:
+        async def quiver_find_tools(task: str, ctx: Context, max_tools: int | None = None, explain: bool = False) -> str:
+            # None: settings.max_tools (Gateway.find applies it)
             out = await gw.find(task, max_tools=max_tools, explain=explain)
             if out.get("loaded"):
                 await _notify(ctx)
