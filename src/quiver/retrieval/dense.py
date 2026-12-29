@@ -84,7 +84,10 @@ class FastEmbedder:
         if (local / LOCAL_META).is_file():
             self._model, self.name, self._qpre, self._dpre = _load_local(local, cache_dir)
         else:
-            self._model = TextEmbedding(model_name=model, cache_dir=cache_dir)
+            from quiver.retrieval.download import announce_download
+
+            with announce_download(model, TextEmbedding.list_supported_models(), cache_dir, "embedding model"):
+                self._model = TextEmbedding(model_name=model, cache_dir=cache_dir)
             self.name = model
             self._qpre = QUERY_PREFIXES.get(model, QUERY_PREFIX)
             self._dpre = DOC_PREFIXES.get(model, "")
