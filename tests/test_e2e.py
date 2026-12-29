@@ -110,3 +110,13 @@ async def test_broken_upstream_does_not_take_gateway_down(tmp_path):
         assert status["docker"]["healthy"] and not status["broken"]["healthy"]
         res = await client.call_tool("quiver_call", {"tool": "docker__list_containers", "arguments": {}})
         assert not res.is_error
+
+
+async def test_loop_guard_nudges_repeated_identical_calls(tmp_path):
+    cfg = Config(servers=demo_servers(["docker"]), settings=Settings(data_dir=tmp_path))
+    async with Client(QuiverServer(cfg), raise_exceptions=True) as client:
+        args = {"tool": "docker__list_containers", "arguments": {}}
+        first = _text(await client.call_tool("quiver_call", args))
+        second = _text(await client.call_tool("quiver_call", args))
+        assert "quiver: you called" not in first
+        assert "same arguments" in second

@@ -50,12 +50,25 @@ class AppVocabulary:
             self.vocab[server] = words
 
     def affinity(self, text: str) -> dict[str, int]:
-        toks = set(tokenize(text))
+        # Words inside a file name, path, URL or email are not app mentions:
+        # "docker-compose.yml" is a file to edit, not a request for the docker server.
+        toks = set(tokenize(strip_entities(text)))
         out = {s: len(toks & v) for s, v in self.vocab.items()}
         return {s: n for s, n in out.items() if n}
 
 
 # ---------------------------------------------------------------- entities
+
+_LITERAL = re.compile(
+    r"\bhttps?://\S+|\b[\w.+-]+@[\w-]+\.[\w.]+\b|(?:\./|/)?[\w.-]+/[\w./-]+"
+    r"|\b[\w-]+\.(?:py|js|ts|tsx|json|ya?ml|toml|md|txt|csv|sql|cfg|ini|lock|conf|xml|html|env)\b",
+    re.IGNORECASE,
+)
+
+
+def strip_entities(text: str) -> str:
+    return _LITERAL.sub(" ", text)
+
 
 ENTITY_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("url", re.compile(r"\bhttps?://\S+|\b[a-z0-9-]+\.(?:com|org|net|io|dev|app|ai|co)\b", re.IGNORECASE)),
@@ -65,7 +78,7 @@ ENTITY_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("pr_number", re.compile(r"\b(?:PR|pull request|pr)\s*#?\d+\b")),
     ("issue_number", re.compile(r"\bissue\s*#?\d+\b", re.IGNORECASE)),
     ("path", re.compile(r"(?:\./|/|\b)[\w.-]+/[\w./-]+|\b[\w-]+\.(?:py|js|ts|tsx|json|ya?ml|toml|md|txt|csv|env|sql|cfg|ini|lock)\b")),
-    ("time", re.compile(r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b(?:tomorrow|today|tonight|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next week|this week)\b", re.IGNORECASE)),
+    ("time", re.compile(r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b(?:tomorrow|today|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next week|this week)\b", re.IGNORECASE)),
     ("port", re.compile(r"\bport\s+\d{2,5}\b", re.IGNORECASE)),
     ("table", re.compile(r"\b\w+\s+table\b", re.IGNORECASE)),
     ("command", re.compile(r"`[^`]+`|\b(?:npm|pip|pytest|make|cargo|go|uv|yarn|pnpm)\s+\w+", re.IGNORECASE)),
@@ -115,6 +128,7 @@ def affordance(rec: ToolRecord, entities: dict[str, list[str]]) -> int:
 
 # ---------------------------------------------------------------- prerequisites
 
+ID_ALIASES = {"thread": "messages", "ts": "messages", "sha": "commits", "ref": "branches", "run": "runs workflow"}
 ID_PARAM = re.compile(r"(?:^|_)(id|key|ts|ref|number|sha|cursor)$")
 PRODUCER_PREFIX = ("list", "search", "get", "find", "snapshot", "describe", "query")
 
@@ -129,12 +143,31 @@ def _is_producer(rec: ToolRecord) -> bool:
     return any(t.startswith(PRODUCER_PREFIX) for t in toks[:2]) or rec.read_only is True
 
 
-def producers_for(rec: ToolRecord, param: str, catalog: Catalog) -> list[ToolRecord]:
+_PROPER = re.compile(r"(?<![.!?]\s)(?<!^)\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*|['\"][^'\"]{2,40}['\"]")
+
+
+def names_something(text: str) -> bool:
+    """True when the request names a specific thing by its name ("Breaking Bad", "Priya",
+    "the 'billing' repo"): its ID is then found by searching for that name."""
+    return bool(_PROPER.search(text.strip()))
+
+
+def producers_for(rec: ToolRecord, param: str, catalog: Catalog, text: str = "") -> list[ToolRecord]:
     """Read tools on the same server likely to output ``param`` for ``rec``."""
-    noun = set(tokenize(re.sub(ID_PARAM, "", param.lower()))) - GENERIC
+    by_name = names_something(text) if text else False
+    base = re.sub(ID_PARAM, "", param.lower())
+    noun = set(tokenize(base)) - GENERIC
+    # What an ID names when its own word doesn't say: a Slack thread_ts is a message's
+    # timestamp, a sha is a commit's, a git ref is a branch.
+    alias = ID_ALIASES.get(base.strip("_")) or ID_ALIASES.get(param.lower())
+    if alias:
+        noun |= set(tokenize(alias))
     candidates = [r for r in catalog if r.server == rec.server and r.qualified != rec.qualified and _is_producer(r)]
     scored = []
     for r in candidates:
+        # A reader that itself needs the ID we are looking for cannot produce it.
+        if param in required_ids(r):
+            continue
         rt = set(tokenize(f"{r.name} {r.description}"))
         overlap = len(noun & rt) if noun else 0
         name_overlap = len(noun & set(tokenize(r.name))) if noun else 0
@@ -143,11 +176,27 @@ def producers_for(rec: ToolRecord, param: str, catalog: Catalog) -> list[ToolRec
         score = 2 * name_overlap + overlap + (1 if generic_reader else 0)
         if score:
             # Prefer list/search over get (a get usually needs the same ID).
-            if r.name.lower().startswith(("list", "search", "find")) or "list" in r.name.lower() or "snapshot" in r.name.lower():
+            ntoks = [w.lower() for w in split_identifier(r.name).split()]
+            if {"list", "search", "find", "snapshot"} & set(ntoks[:3]) or "list" in r.name.lower():
                 score += 1
+            # A request that names the thing ("shows like Breaking Bad") finds its ID by search.
+            if by_name and {"search", "find", "lookup"} & set(ntoks[:3]):
+                score += 2
             if ID_PARAM.search(" ".join(required_ids(r))):
                 score -= 1
             scored.append((score, r.qualified, r))
+    if not scored:
+        # No reader names the ID's noun ("job_id", but the reader lists workflow *runs*):
+        # fall back to the reader whose description shares the most specific words with
+        # the consumer's own description ("GitHub Actions", "CI").
+        want = set(tokenize(f"{rec.name} {rec.description}")) - GENERIC - set(tokenize(rec.server))
+        for r in candidates:
+            if param in required_ids(r):
+                continue
+            ov = len(want & (set(tokenize(f"{r.name} {r.description}")) - GENERIC))
+            if ov >= 2:
+                bonus = 1 if r.name.lower().startswith(("list", "search", "find")) else 0
+                scored.append((ov + bonus, r.qualified, r))
     scored.sort(key=lambda x: (-x[0], x[1]))
     return [r for _s, _q, r in scored[:1]]
 

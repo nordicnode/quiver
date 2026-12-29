@@ -14,6 +14,7 @@ from typing import Any, Self
 
 from quiver.catalog import Catalog, ToolRecord
 from quiver.config import Config
+from quiver.loopguard import LoopGuard
 from quiver.planner import Pick, Planner
 from quiver.reducer import ReducePolicy, Reducer, ResultStore
 from quiver.retrieval.dense import DenseIndex, make_embedder
@@ -88,6 +89,7 @@ class Gateway:
         # client's prompt cache over the tool list stays valid as the loadout grows.
         self.loadout: list[str] = []
         self.on_loadout_change = None  # async callback set by the server
+        self.loop_guard = LoopGuard()
 
     # ---------- lifecycle ----------
     async def __aenter__(self) -> Self:
@@ -223,6 +225,9 @@ class Gateway:
                 "type": "text",
                 "text": f"[quiver: {rec.qualified} expects {json.dumps(slim_schema(rec.input_schema), separators=(',', ':'))}]",
             }]
+        nudge = self.loop_guard.check(session, rec.qualified, arguments or {}, raw.get("content", []), self.loadout)
+        if nudge:
+            result["content"] = result["content"] + [{"type": "text", "text": nudge}]
         self.usage.record_call(session, rec.qualified, not raw.get("isError"), red.original_chars, ms)
         if rec.qualified not in self.loadout and self.config.settings.expose == "loadout":
             self.loadout.append(rec.qualified)

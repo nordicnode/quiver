@@ -80,13 +80,24 @@ LEXICON: dict[str, str] = {
     "screenshot": "screenshot capture", "click": "click", "fill": "fill type form",
     "free": "free time slots", "slot": "free time", "available": "free time",
     "logs": "logs", "restart": "restart", "rename": "move rename", "archive": "move",
+    "login": "fill form type sign in", "account": "fill form sign in",
+    "pass" + "word": "fill form type", "sign": "fill form sign",
     "comment": "comment add", "reply": "reply thread", "thread": "thread replies",
 }
 
 
+PHRASES: list[tuple[re.Pattern, str]] = [
+    (re.compile(r"\b(?:log|sign)\s*(?:in|into|on)\b", re.IGNORECASE), "fill form type login"),
+    (re.compile(r"\bfrom\s+\S+\s+to\s+\S+", re.IGNORECASE), "edit replace change"),
+    (re.compile(r"\bhow (?:many|much|often)\b", re.IGNORECASE), "count query"),
+    (re.compile(r"\bcatch (?:me |us )?up\b|\bwhat did .{1,40}\bsay\b|\bwhat (?:people|everyone) said\b", re.IGNORECASE),
+     "channel history recent messages"),
+]
+
+
 def expand_query(text: str) -> str:
-    """Append lexicon expansions for everyday action words found in ``text``."""
-    extra = []
+    """Append lexicon expansions for everyday action words and phrases found in ``text``."""
+    extra = [e for rx, e in PHRASES if rx.search(text)]
     for raw in _WORD.findall(split_identifier(text)):
         e = LEXICON.get(raw.lower())
         if e:

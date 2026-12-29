@@ -1,0 +1,153 @@
+"""Outside benchmark: ToolRet (Shi et al., 2025, arXiv:2503.01763), the public tool-retrieval suite.
+
+Quiver was built and tuned on its own demo fleet. ToolRet checks whether that carries over to
+tools and requests written by other people. For each chosen ToolRet task the corpus is that
+task's own tool set (the way a gateway sees one user's servers, rather than ToolRet's pooled
+43k-tool corpus), and each request needs one or more of those tools.
+
+    python scripts/toolret_eval.py --data .cache/toolret --tasks restgpt-tmdb,ultratool -k 5,10
+
+Metrics, per request: complete@k (every labelled tool in the top k) and recall@k.
+No LLM-written examples here: those would have to be generated for thousands of tools.
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import random
+import re
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+import pyarrow.parquet as pq  # noqa: E402
+
+from quiver.catalog import Catalog, ToolRecord  # noqa: E402
+from quiver.planner import Planner  # noqa: E402
+from quiver.retrieval.bm25 import BM25Index  # noqa: E402
+from quiver.retrieval.hybrid import HybridRetriever  # noqa: E402
+
+
+def prefix(tool_id: str) -> str:
+    return re.sub(r"_?\d+$", "", tool_id)
+
+
+def to_record(server: str, tool_id: str, doc: str) -> ToolRecord:
+    try:
+        d = json.loads(doc)
+    except ValueError:
+        d = {"description": doc}
+    if not isinstance(d, dict):
+        d = {"description": str(d)}
+    name = str(d.get("name") or d.get("api_name") or d.get("tool_name") or tool_id)
+    desc = str(d.get("description") or d.get("desc") or "")
+    if d.get("url"):
+        desc = f"{desc} ({d.get('method', '')} {d['url']})".strip()
+    params = d.get("parameters") or d.get("doc_arguments") or d.get("arguments") or {}
+    if not isinstance(params, dict) or "properties" not in params:
+        props = {}
+        items = params if isinstance(params, list) else ([params] if isinstance(params, dict) else [])
+        for p in items:
+            if isinstance(p, dict) and p.get("name"):
+                props[str(p["name"])] = {"type": "string", "description": str(p.get("description", ""))}
+        params = {"type": "object", "properties": props}
+    # REST tools: path parameters ("/tv/{tv_id}/credits") are required arguments.
+    path_params = re.findall(r"\{(\w+)\}", str(d.get("url", "")))
+    if path_params:
+        params = dict(params)
+        params["properties"] = {**params.get("properties", {}),
+                                **{p: {"type": "string"} for p in path_params}}
+        params["required"] = sorted(set(params.get("required") or []) | set(path_params))
+    rec = ToolRecord(server=server, name=re.sub(r"[^a-zA-Z0-9_-]", "_", name)[:60] or tool_id,
+                     description=desc[:1500], input_schema=params)
+    rec.source_id = tool_id  # type: ignore[attr-defined]
+    return rec
+
+
+def load(data: Path, task: str, limit: int, seed: int):
+    tools: dict[str, str] = {}
+    for f in glob.glob(str(data / "tools_*.parquet")):
+        for r in pq.read_table(f).to_pylist():
+            tools[r["id"]] = r["documentation"]
+    rows = pq.read_table(data / f"q_{task}.parquet").to_pylist()
+    random.Random(seed).shuffle(rows)
+    rows = rows[:limit]
+    queries = [(r["query"], [lab["id"] for lab in json.loads(r["labels"])]) for r in rows]
+    prefixes = {prefix(i) for _, ids in queries for i in ids}
+    recs, seen = [], set()
+    for tid, doc in tools.items():
+        if prefix(tid) in prefixes:
+            rec = to_record(task.split("-")[0], tid, doc)
+            # Unique names within the corpus.
+            base, n = rec.name, 1
+            while rec.name in seen:
+                n += 1
+                rec.name = f"{base}_{n}"
+            seen.add(rec.name)
+            recs.append(rec)
+    return recs, queries
+
+
+def score(ranked: list[str], need: list[str]) -> tuple[bool, float]:
+    got = set(ranked)
+    hit = sum(1 for n in need if n in got)
+    return hit == len(need), hit / len(need)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", default=".cache/toolret")
+    ap.add_argument("--tasks", default="restgpt-tmdb,restgpt-spotify,taskbench-daily,ultratool")
+    ap.add_argument("-k", default="5,10")
+    ap.add_argument("--limit", type=int, default=300)
+    ap.add_argument("--dense", default="snowflake/snowflake-arctic-embed-m", help="'none' for keyword-only")
+    ap.add_argument("--max-dense-tools", type=int, default=4000)
+    ap.add_argument("--seed", type=int, default=7)
+    args = ap.parse_args()
+    ks = [int(k) for k in args.k.split(",")]
+    for task in args.tasks.split(","):
+        recs, queries = load(Path(args.data), task, args.limit, args.seed)
+        cat = Catalog()
+        for r in recs:
+            cat.add(r)
+        by_q = {r.qualified: r.source_id for r in recs}  # type: ignore[attr-defined]
+        base = BM25Index()
+        base.build(recs)
+        setups: list[tuple[str, object]] = [("baseline BM25, top-k", None)]
+        kw = HybridRetriever()
+        kw.build(recs)
+        setups.append(("quiver keyword-only planner", Planner(cat, kw)))
+        if args.dense != "none" and len(recs) <= args.max_dense_tools:
+            from quiver.retrieval.dense import DenseIndex, FastEmbedder
+
+            hy = HybridRetriever(DenseIndex(FastEmbedder(args.dense, cache_dir=str(Path(args.data) / "fe"))))
+            t0 = time.time()
+            hy.build(recs)
+            print(f"  (embedded {len(recs)} tools in {time.time() - t0:.0f}s)", file=sys.stderr)
+            setups.append(("quiver hybrid planner", Planner(cat, hy)))
+        multi = sum(len(n) > 1 for _, n in queries)
+        print(f"\n{task}: {len(queries)} requests ({multi} multi-tool), {len(recs)} tools")
+        for label, planner in setups:
+            cells = []
+            t0 = time.time()
+            for k in ks:
+                comp = rec_sum = 0.0
+                for q, need in queries:
+                    if planner is None:
+                        ranked = [by_q[x] for x, _ in base.search(q, k, expand=False)]
+                    else:
+                        ranked = [by_q[p.tool] for p in planner.plan(q, max_tools=k)]
+                    c, r = score(ranked, need)
+                    comp += c
+                    rec_sum += r
+                cells.append(f"@{k} complete {comp / len(queries):5.1%} recall {rec_sum / len(queries):5.1%}")
+            ms = (time.time() - t0) / (len(queries) * len(ks)) * 1000
+            print(f"  {label:30} " + "   ".join(cells) + f"   ({ms:.0f} ms/request)", flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -31,6 +31,7 @@ from quiver.demo import _payload, demo_records
 from quiver.evals import HELDOUT, TASKS
 from quiver.evals_blind import BLIND
 from quiver.gateway import short_description, slim_schema
+from quiver.loopguard import LoopGuard
 from quiver.planner import Planner
 from quiver.reducer import Reducer, ResultStore
 from quiver.retrieval.bm25 import BM25Index
@@ -148,6 +149,7 @@ def run_task(world: World, cond: str, task: str, max_turns: int = 12):
         sys_msg = SYSTEM + QUIVER_HINT
     messages = [{"role": "system", "content": sys_msg}, {"role": "user", "content": task}]
     loaded: list[str] = []
+    guard = LoopGuard() if cond == "quiver" else None
     for turn in range(max_turns):
         resp = chat(messages, tools)
         in_tok += (resp.get("usage") or {}).get("prompt_tokens", 0)
@@ -188,6 +190,8 @@ def run_task(world: World, cond: str, task: str, max_turns: int = 12):
                 if rec:
                     called.append(name)
                     out = world.run_tool(name, args)
+                    if guard and (nudge := guard.check("t", name, args, out, loaded)):
+                        out += "\n" + nudge
                 else:
                     wrong += 1
                     out = f"Unknown tool {name}"
@@ -198,13 +202,17 @@ def run_task(world: World, cond: str, task: str, max_turns: int = 12):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--conditions", default="all,search,quiver")
-    ap.add_argument("--tasks", default="blind", choices=["blind", "heldout", "tuned"])
+    ap.add_argument("--tasks", default="blind", choices=["blind", "blind2", "blind3", "heldout", "tuned"])
     ap.add_argument("--limit", type=int, default=25)
     ap.add_argument("--dense", default="snowflake/snowflake-arctic-embed-m")
     ap.add_argument("--out", default="evals/agent_results.jsonl")
     ap.add_argument("--pause", type=float, default=10.0, help="seconds between tasks (free endpoints rate-limit)")
     args = ap.parse_args()
-    tasks = [t for t in {"blind": BLIND, "heldout": HELDOUT, "tuned": TASKS}[args.tasks]
+    from quiver.evals_blind2 import BLIND2
+    from quiver.evals_blind3 import BLIND3
+
+    sets = {"blind": BLIND, "blind2": BLIND2, "blind3": BLIND3, "heldout": HELDOUT, "tuned": TASKS}
+    tasks = [t for t in sets[args.tasks]
              if not any(n.startswith("shell__") for n in t[1])][: args.limit]
     retr = HybridRetriever()
     if args.dense != "none":
