@@ -1,0 +1,61 @@
+{
+ "features": [
+  "rank",
+  "lexical",
+  "app",
+  "task_app",
+  "literal",
+  "literal_rank"
+ ],
+ "l2": 100.0,
+ "model": "L2-regularised logistic regression (numpy, Newton/IRLS, bias included)",
+ "positives": 2549,
+ "rows": 59750,
+ "sets": {
+  "apigen": {
+   "positives": 553,
+   "requests": 200,
+   "rows": 20464
+  },
+  "demo-heldout": {
+   "positives": 104,
+   "requests": 20,
+   "rows": 1384
+  },
+  "demo-tuned": {
+   "positives": 168,
+   "requests": 25,
+   "rows": 2015
+  },
+  "restgpt-spotify": {
+   "positives": 179,
+   "requests": 40,
+   "rows": 1596
+  },
+  "restgpt-tmdb": {
+   "positives": 200,
+   "requests": 54,
+   "rows": 2597
+  },
+  "taskbench-daily": {
+   "positives": 233,
+   "requests": 40,
+   "rows": 675
+  },
+  "ultratool": {
+   "positives": 1112,
+   "requests": 200,
+   "rows": 31019
+  }
+ },
+ "source": "ToolRet dev sets (seed 7) + demo heldout/tuned, keyword-only",
+ "weights": {
+  "app": 0.2404335887387209,
+  "bias": -5.836025432596764,
+  "lexical": 1.8498470153601667,
+  "literal": 0.19580347845015145,
+  "literal_rank": 0.29397697742631806,
+  "rank": 2.160718298190081,
+  "task_app": 0.069072330406566
+ }
+}
