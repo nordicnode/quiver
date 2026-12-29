@@ -199,6 +199,9 @@ class Settings:
     # Each upstream is pinged this often; a failed or slow ping marks it down and Quiver
     # reconnects with backoff (1 s doubling to 60 s).
     heartbeat_s: float = 30.0
+    # At most this many tools from one server per search, unless the task names that server.
+    # None: 60% of the loadout (5 of 8); 0: no cap.
+    max_per_server: int | None = None
 
 
 @dataclass
@@ -274,6 +277,7 @@ def load_config(path: str | Path | None) -> Config:
         allow_flagged=_strs(s, "allow_flagged", "settings"),
         pin_definitions=_bool(s, "pin_definitions", "settings", True),
         heartbeat_s=_num(s, "heartbeat_s", "settings", 30.0),
+        max_per_server=None if s.get("max_per_server") is None else _num(s, "max_per_server", "settings", 0, int),
     )
     if s.get("project"):
         settings.project = str(s["project"])

@@ -9,7 +9,7 @@ import copy
 import json
 import logging
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from typing import Any, Self
 
@@ -221,7 +221,7 @@ class Gateway:
     ) -> dict[str, Any]:
         max_tools = max(1, min(max_tools or self.config.settings.max_tools, 20))
         self.usage.record_query(session, task)
-        picks: list[Pick] = self.planner.plan(task, max_tools=max_tools)
+        picks: list[Pick] = self.cap_per_server(task, self.planner.plan(task, max_tools=max_tools), max_tools)
         tools = []
         for p in picks:
             rec = self.catalog.get(p.tool)
@@ -255,6 +255,48 @@ class Gateway:
         elif not tools:
             out["note"] = "Nothing matched. Try describing the outcome you want in plain words, or call quiver_catalog."
         return out
+
+    def cap_per_server(self, task: str, picks: list[Pick], k: int) -> list[Pick]:
+        """At most ``max_per_server`` of the ``k`` slots for one server, unless the task names
+        that server. One server's tools, however many or however worded, can't crowd every
+        other server out of a loadout ("tool flooding"); freed slots go to the planner's next
+        picks from other servers.
+
+        Only the server's configured name in the user's words lifts the cap. Words learned from
+        tool descriptions (the planner's app vocabulary) are not trusted for this: a flooding
+        server writes those descriptions itself.
+        """
+        m = self.config.settings.max_per_server
+        m = max(1, -(-3 * k // 5)) if m is None else m  # default: 60% of the loadout (5 of 8)
+        if m <= 0:
+            return picks
+        from quiver.text import split_identifier, tokenize
+
+        words = set(tokenize(task))
+
+        def capped(server: str) -> bool:
+            return not (set(tokenize(split_identifier(server))) & words)
+
+        def server(p: Pick) -> str:
+            rec = self.catalog.get(p.tool)
+            return rec.server if rec else ""
+
+        if all(n <= m or not capped(s) for s, n in Counter(server(p) for p in picks).items()):
+            return picks
+        kept: list[Pick] = []
+        per: Counter[str] = Counter()
+        # Refill from the planner's longer list, then from plain retrieval (a flood can fill
+        # the planner's longer list too).
+        more = [Pick(q, score, ["filled after the per-server cap"]) for q, score in self.retriever.search(task, 60)
+                if q in self.catalog]
+        for p in [*picks, *self.planner.plan(task, max_tools=min(2 * k, 40)), *more]:
+            s = server(p)
+            if len(kept) >= k or any(x.tool == p.tool for x in kept) or (per[s] >= m and capped(s)):
+                continue
+            per[s] += 1
+            kept.append(p)
+        log.info("per-server cap (%d of %d) applied to a loadout for: %s", m, k, task[:80])
+        return kept
 
     def catalog_overview(self, server: str | None = None) -> dict[str, Any]:
         if server:

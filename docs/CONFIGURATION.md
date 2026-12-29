@@ -54,6 +54,7 @@ servers:
 settings:
   expose: loadout                  # loadout (recommended) | meta | all
   max_tools: 8                     # tools loaded per search
+  max_per_server: 5                # at most this many slots per server, unless the task names it (default 60% of max_tools; 0: off)
   pinned: [github__get_me]         # tools that are always loaded
   dense: { backend: fastembed, model: snowflake/snowflake-arctic-embed-m }   # or backend: none
   result_budget_chars: 12000       # longer results are trimmed, with a handle to page through
