@@ -1,4 +1,4 @@
-"""A realistic fake tool fleet: nine servers, ~75 tools, in-process.
+"""A realistic fake tool fleet: ten servers, 66 tools, in-process.
 
 Used by the test suite, the built-in benchmark (``quiver eval``) and ``quiver demo``, so
 you can see the gateway work without installing a single real server. Descriptions are

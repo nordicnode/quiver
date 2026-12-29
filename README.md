@@ -24,8 +24,10 @@ an agent can finish.
 | **Quiver v0.2** | **60%** | **88%** | **92%** | **95%** |
 | Quiver v0.2, keyword-only (no model download) | 68% | 84% | 92% | 91% |
 
-These are small, synthetic sets: treat them as a regression suite, not a leaderboard. The
-end-to-end agent benchmark is in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). Reproduce with
+End to end with a real (free) model on the same blind tasks, Quiver solved 87%, the same as
+giving the model all 64 tools, using 62% fewer input tokens. A typical search gateway
+solved 78%. Details and ablations are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). These
+are small, synthetic sets: treat them as a regression suite, not a leaderboard. Reproduce with
 `quiver eval` and `python scripts/agent_eval.py`.
 
 ## What makes it smart

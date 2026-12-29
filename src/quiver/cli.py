@@ -161,7 +161,7 @@ def main(argv: list[str] | None = None) -> None:
 
     def common(p):
         p.add_argument("-c", "--config", help="path to quiver.yaml")
-        p.add_argument("--demo", action="store_true", help="use the built-in demo fleet (9 fake servers)")
+        p.add_argument("--demo", action="store_true", help="use the built-in demo fleet (10 fake servers)")
 
     p = sub.add_parser("serve", help="run the gateway (stdio by default)")
     common(p)
