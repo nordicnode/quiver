@@ -17,6 +17,7 @@ truncated: a silent cut is a lie the model will build on.
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -62,18 +63,34 @@ class Reduced:
 
 
 class ResultStore:
-    """Full results, kept so the model can fetch what was cut. Files expire after ``ttl`` seconds."""
+    """Full results, kept so the model can fetch what was cut. Files expire after ``ttl`` seconds.
+
+    Results can hold anything a tool returned, secrets included, so the directory is private
+    to the user (0700), every file is created 0600, and expired files are removed at startup
+    as well as on every write.
+    """
 
     def __init__(self, root: Path | None, ttl: int = 86_400) -> None:
         self.root = root
         self.ttl = ttl
         self._mem: dict[str, str] = {}
+        if self.root and self.root.exists():
+            self._private_dir()
+            self._gc()
+
+    def _private_dir(self) -> None:
+        assert self.root is not None
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if self.root.stat().st_mode & 0o077:
+            os.chmod(self.root, 0o700)
 
     def put(self, payload: str) -> str:
         h = "r_" + secrets.token_hex(5)
         if self.root:
-            self.root.mkdir(parents=True, exist_ok=True)
-            (self.root / f"{h}.txt").write_text(payload)
+            self._private_dir()
+            fd = os.open(self.root / f"{h}.txt", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(payload)
             self._gc()
         else:
             self._mem[h] = payload
@@ -84,14 +101,17 @@ class ResultStore:
             return None
         if self.root:
             p = self.root / f"{handle}.txt"
-            return p.read_text() if p.exists() else None
+            return p.read_text(encoding="utf-8") if p.exists() else None
         return self._mem.get(handle)
 
     def _gc(self) -> None:
         cutoff = time.time() - self.ttl
         for p in self.root.glob("r_*.txt"):  # type: ignore[union-attr]
-            if p.stat().st_mtime < cutoff:
-                p.unlink(missing_ok=True)
+            try:
+                if p.stat().st_mtime < cutoff:
+                    p.unlink(missing_ok=True)
+            except FileNotFoundError:
+                continue
 
 
 def _prune(obj: Any) -> Any:
