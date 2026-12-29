@@ -78,7 +78,8 @@ async def test_anthropic_three_turns_are_byte_prefix_extensions():
     out1 = await proxy.messages(body)
     calls = [b for b in out1["content"] if b["type"] == "tool_use"]
     assert [(c["name"], c["input"]) for c in calls] == [("docker__restart_container", {"container": "web"})]
-    assert out1["content"][0]["type"] == "tool_use"  # the search turn's text stays hidden too
+    # The words written before the hidden search stay, as in a streamed answer (#29).
+    assert out1["content"][0] == {"type": "text", "text": "Let me find tools."}
     assert proxy.stats["healed_calls"] == 1
 
     msgs = body["messages"] + [{"role": "assistant", "content": out1["content"]},
@@ -205,7 +206,7 @@ async def test_unknown_tool_and_mixed_turn():
     proxy = LoadoutProxy(mode="pinned", transport=upstream)
     out = await proxy.messages({"tools": _anthropic_tools(), "messages": [{"role": "user", "content": TASK}]})
     assert [(b["id"], b["name"]) for b in out["content"]] == [("c", "docker__restart_container")]
-    turn = next(iter(proxy.ledger._turns.values()))
+    turn = proxy.ledger.turns()[0]
     assert [b["name"] for b in turn.assistant["content"]] == [CALL_TOOL]  # upstream record matches
 
 
@@ -239,3 +240,72 @@ def test_auto_mode_choice():
         assert LoadoutProxy(upstream=url).mode == "auto"
         assert LoadoutProxy(upstream=url).mode_for("openai") == "pinned"
     assert LoadoutProxy(mode="inline").mode == "inline"
+
+
+async def test_non_streamed_and_streamed_pinned_answers_carry_the_same_words():
+    """#29: text written before a hidden search reaches the client with or without streaming,
+    and the next turn still replays the hidden search from the ledger (prefix kept)."""
+    for stream in (False, True):
+        seen = []
+
+        async def upstream(body, headers, seen=seen):
+            seen.append(body)
+            if len(seen) == 1:
+                return {"choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
+                    "role": "assistant", "content": "Looking for tools. ",
+                    "tool_calls": [{"id": "s1", "type": "function", "function": {
+                        "name": SEARCH_TOOL, "arguments": json.dumps({"task": TASK})}}]}}]}
+            return {"choices": [{"index": 0, "finish_reason": "stop",
+                                 "message": {"role": "assistant", "content": "All done."}}]}
+
+        proxy = LoadoutProxy(openai_upstream="https://up.example/v1", transport=upstream)
+        body = {"model": "m", "tools": _openai_tools(), "messages": [{"role": "user", "content": TASK}]}
+        if stream:
+            chunks = [c async for c in proxy.stream_chat_completions({**body, "stream": True})]
+            text = "".join(json.loads(c[6:])["choices"][0]["delta"].get("content") or ""
+                           for c in chunks if c.startswith("data: {") and json.loads(c[6:]).get("choices"))
+        else:
+            text = (await proxy.chat_completions(body))["choices"][0]["message"]["content"]
+        assert text == "Looking for tools. All done.", (stream, text)
+        nxt = {**body, "messages": body["messages"] + [{"role": "assistant", "content": text},
+                                                        {"role": "user", "content": "thanks"}]}
+        await proxy.chat_completions(nxt)
+        assert proxy.stats["ledger_hits"] == 1
+        assert_prefix_chain(seen[1:])
+
+
+def test_ledger_is_bounded_by_size_as_well_as_entries():
+    from quiver.pinned import Ledger, Turn
+
+    big = [{"role": "user", "content": "x" * 10_000}]
+    ledger = Ledger(capacity=1000, max_bytes=50_000)
+    for i in range(20):
+        ledger.put(f"k{i}", Turn(big, {"role": "assistant", "content": "ok"}))
+    assert len(ledger) == 4 and ledger.bytes <= 50_000
+    assert ledger.get("k19") is not None and ledger.get("k0") is None  # the oldest went first
+    ledger.put("k19", Turn([], {"role": "assistant", "content": "ok"}))  # replacing frees its size
+    assert ledger.bytes < 40_000
+
+
+def test_validate_survives_unresolvable_ref():
+    """#6: a $ref that points nowhere made validate() raise, so every quiver_call of that tool
+    failed the whole request with a 502. Such a schema is unusable: the call goes through."""
+    from quiver.pinned import validate
+
+    schema = {"type": "object", "properties": {"a": {"$ref": "#/$defs/missing"}}, "required": ["a"]}
+    assert validate(schema, {"a": 1}) == []
+    assert validate(schema, {}) == ["'a' is a required property"]  # what does not touch the $ref still counts
+
+
+def test_validate_never_fetches_a_remote_ref(monkeypatch):
+    import urllib.request
+
+    from quiver.pinned import validate
+
+    def no_network(*a, **k):
+        raise AssertionError("validate() tried to fetch a remote $ref")
+
+    monkeypatch.setattr(urllib.request, "urlopen", no_network)
+    schema = {"type": "object", "properties": {"a": {"$ref": "https://schemas.example/a.json"}}}
+    assert validate(schema, {"a": 1}) == []
+    assert validate({"type": "object", "required": ["b"]}, {}) == ["'b' is a required property"]

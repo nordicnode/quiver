@@ -96,6 +96,11 @@ For Anthropic-format apps such as Claude Code, use `--upstream` with `ANTHROPIC_
 | DeepSeek | `--openai-upstream https://api.deepseek.com` or `--upstream https://api.deepseek.com/anthropic` |
 | Local: Ollama, LM Studio, llama.cpp, vLLM | `--openai-upstream http://localhost:PORT/v1` (default ports 11434, 1234, 9931, 8000) |
 
+The proxy only takes JSON requests from apps, not from web pages: a request a browser sends
+from a site (with an `Origin`, or a `Host` that is a domain other than `localhost`) is refused,
+so a page you visit cannot spend your API key
+([how to allow one](docs/CONFIGURATION.md#web-pages-cannot-use-the-proxy)).
+
 All settings, flags and environment variables: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 ## Benchmarks

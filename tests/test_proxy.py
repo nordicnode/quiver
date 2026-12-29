@@ -1,7 +1,13 @@
 """The model proxy with a scripted upstream: the model searches, then calls a real tool."""
 
+import asyncio
+import hashlib
+import time
+
 from quiver.demo import demo_records
-from quiver.proxy import SEARCH_TOOL, LoadoutProxy, sse_from_message
+from quiver.proxy import SEARCH_TOOL, CachingEmbedder, LoadoutProxy, ToolIndex, sse_from_message
+from quiver.retrieval.dense import DenseIndex
+from quiver.retrieval.hybrid import HybridRetriever
 
 
 def _client_tools():
@@ -100,10 +106,12 @@ def test_inline_prefix_is_cache_stable():
     tools = [{"name": f"t{i}", "description": f"tool {i}", "input_schema": {"type": "object"}} for i in range(40)]
     proxy = LoadoutProxy(upstream="http://upstream.invalid", mode="inline")
     body = {"model": "m", "messages": [{"role": "user", "content": "hi"}], "tools": tools}
-    first, _ = proxy.rewrite_inline(body)
-    key = proxy._conv_key(body)
-    proxy._loaded[key].extend(["t5", "t9"])
-    second, _ = proxy.rewrite_inline(body)
+    first, state = proxy.rewrite_inline(body)
+    state.loaded.extend(["t5", "t9"])  # what a search in this turn loaded
+    answer = {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}
+    proxy._remember_inline(state, answer)
+    second, _ = proxy.rewrite_inline({**body, "messages": body["messages"] + [answer,
+                                                                             {"role": "user", "content": "more"}]})
     a, b = first["tools"], second["tools"]
     assert json.dumps(a, sort_keys=True) == json.dumps(b[: len(a)], sort_keys=True)
     assert [t["name"] for t in b[len(a):]] == ["t5", "t9"]
@@ -148,3 +156,184 @@ def test_breakpoints_respect_client_marks_and_limit():
     # Configurable off.
     off = LoadoutProxy(upstream="https://api.anthropic.com", cache_breakpoints=False)
     assert _marks(off.rewrite({"tools": _client_tools(), "messages": [{"role": "user", "content": "x"}]})) == []
+
+
+# ---------------------------------------------------------------- search off the event loop (#13)
+
+class SlowRetriever(HybridRetriever):
+    """BM25, with an index build that blocks its thread like a CPU-bound embedding pass."""
+
+    builds = 0
+
+    def build(self, records):
+        SlowRetriever.builds += 1
+        time.sleep(0.3)
+        super().build(records)
+
+
+async def test_search_does_not_block_the_event_loop():
+    async def upstream(body, headers):
+        if len(body["messages"]) == 1:
+            return {"role": "assistant", "stop_reason": "tool_use", "content": [
+                {"type": "tool_use", "id": "t1", "name": SEARCH_TOOL, "input": {"task": "restart the docker container"}}]}
+        return {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}]}
+
+    proxy = LoadoutProxy(transport=upstream, retriever_factory=SlowRetriever, mode="native")
+    body = {"model": "m", "max_tokens": 9, "tools": _client_tools(),
+            "messages": [{"role": "user", "content": "restart the docker container"}]}
+    ticks = 0
+    done = asyncio.Event()
+
+    async def other_stream():  # another client's stream, which must keep moving meanwhile
+        nonlocal ticks
+        while not done.is_set():
+            ticks += 1
+            await asyncio.sleep(0.01)
+
+    t = asyncio.create_task(other_stream())
+    start = time.monotonic()
+    await proxy.messages(body)
+    done.set()
+    await t
+    assert time.monotonic() - start >= 0.3
+    assert ticks >= 10, ticks  # ~30 when the build runs off the loop; 1-2 when it blocks it
+
+
+async def test_concurrent_searches_build_one_index_per_tool_list():
+    SlowRetriever.builds = 0
+    index = ToolIndex(SlowRetriever)
+    tools = _client_tools()
+    a, b = await asyncio.gather(index.asearch(tools, "restart the docker container", 5),
+                                index.asearch(tools, "post a slack message", 5))
+    assert SlowRetriever.builds == 1 and index.builds == 1
+    assert "docker__restart_container" in a and any(n.startswith("slack__") for n in b)
+
+
+def test_index_cache_is_keyed_by_content_and_evicts_least_recently_used():
+    index = ToolIndex(HybridRetriever, max_cached=2)
+    tools = _client_tools()
+    index.search(tools, "restart docker", 3)
+    # Same names and descriptions, different schema: a different index, not the stale one.
+    changed = [dict(t, input_schema={"type": "object", "properties": {"renamed": {"type": "string"}}})
+               if t["name"] == "docker__restart_container" else t for t in tools]
+    planner, _ = index.planner_for(changed)
+    assert index.builds == 2
+    assert "renamed" in planner.catalog.get("docker__restart_container").input_schema["properties"]
+    index.search(tools, "restart docker", 3)  # the first list again: still cached, now most recent
+    index.search(tools[:-1], "restart docker", 3)  # a third list evicts the least recent (changed)
+    assert index.builds == 3
+    index.search(tools, "restart docker", 3)
+    assert index.builds == 3
+    index.planner_for(changed)
+    assert index.builds == 4
+
+
+class CountingEmbedder:
+    name = "fake"
+
+    def __init__(self):
+        self.docs = 0
+
+    def _vec(self, text):
+        h = hashlib.sha256(text.encode()).digest()
+        return [b / 255 for b in h[:16]]
+
+    def embed_documents(self, texts):
+        self.docs += len(texts)
+        return [self._vec(t) for t in texts]
+
+    def embed_query(self, text):
+        return self._vec("q" + text)
+
+
+def test_vectors_are_reused_across_tool_lists():
+    inner = CountingEmbedder()
+    emb = CachingEmbedder(inner)
+    index = ToolIndex(lambda: HybridRetriever(DenseIndex(emb)))
+    tools = _client_tools()
+    index.search(tools, "restart the docker container", 5)
+    assert inner.docs == len(tools)
+    extra = {"name": "notes__add_note", "description": "Add a note", "input_schema": {"type": "object"}}
+    index.search(tools + [extra], "restart the docker container", 5)  # a new list, one new tool
+    assert inner.docs == len(tools) + 1
+    index.search(list(reversed(tools)), "add a note", 5)  # reordered: a new index, no new vectors
+    assert inner.docs == len(tools) + 1
+
+
+# ---------------------------------------------------------------- words before a hidden search (#29)
+
+async def test_native_and_inline_non_streamed_answers_keep_words_written_before_a_search():
+    for mode in ("native", "inline"):
+        seen = []
+
+        async def upstream(body, headers, seen=seen):
+            seen.append(body)
+            if len(seen) == 1:
+                return {"role": "assistant", "stop_reason": "tool_use", "content": [
+                    {"type": "text", "text": "Let me look."},
+                    {"type": "tool_use", "id": "t1", "name": SEARCH_TOOL, "input": {"task": "restart docker web"}}]}
+            return {"role": "assistant", "stop_reason": "tool_use", "content": [
+                {"type": "tool_use", "id": "t2", "name": "docker__restart_container", "input": {"container": "web"}}]}
+
+        out = await LoadoutProxy(transport=upstream, mode=mode).messages(
+            {"model": "m", "max_tokens": 9, "tools": _client_tools(),
+             "messages": [{"role": "user", "content": "restart docker web"}]})
+        assert [b["type"] for b in out["content"]] == ["text", "tool_use"], mode
+        assert out["content"][0]["text"] == "Let me look." and out["content"][1]["name"] == "docker__restart_container"
+
+
+# ---------------------------------------------------------------- out of search rounds (#22)
+
+async def test_native_and_inline_out_of_rounds_end_in_words_not_a_search_call():
+    from quiver.proxy import MAX_SEARCH_ROUNDS, NO_TOOLS
+
+    for mode in ("native", "inline"):
+        seen = []
+
+        async def upstream(body, headers, seen=seen):  # a model that never stops searching
+            seen.append(body)
+            return {"role": "assistant", "stop_reason": "tool_use", "content": [
+                {"type": "tool_use", "id": f"s{len(seen)}", "name": SEARCH_TOOL, "input": {"task": "find a tool"}}]}
+
+        out = await LoadoutProxy(transport=upstream, mode=mode).messages(
+            {"model": "m", "max_tokens": 9, "tools": _client_tools(), "messages": [{"role": "user", "content": "x"}]})
+        assert out["stop_reason"] == "end_turn", mode
+        assert out["content"] == [{"type": "text", "text": NO_TOOLS}], mode
+        assert len(seen) == MAX_SEARCH_ROUNDS + 1
+
+
+# ---------------------------------------------------------------- inline state per conversation (#24)
+
+async def test_inline_conversations_that_open_alike_do_not_share_loaded_tools():
+    async def upstream(body, headers):
+        last = body["messages"][-1]
+        if len(body["messages"]) == 1:
+            return {"content": [{"type": "tool_use", "id": "s1", "name": SEARCH_TOOL,
+                                 "input": {"task": "restart the crashed docker container"}}], "stop_reason": "tool_use"}
+        if isinstance(last["content"], list) and last["content"][0].get("type") == "tool_result":
+            return {"content": [{"type": "text", "text": "restarted"}], "stop_reason": "end_turn"}
+        return {"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"}
+
+    proxy = LoadoutProxy(transport=upstream, mode="inline")
+    opening = [{"role": "user", "content": "hello"}]
+    body = {"system": "You are an agent.", "tools": _client_tools(), "messages": opening}
+    out = await proxy.messages(body)  # conversation A loads docker tools
+    a_next = {**body, "messages": opening + [{"role": "assistant", "content": out["content"]},
+                                              {"role": "user", "content": "next"}]}
+    work_a, _ = proxy.rewrite_inline(a_next)
+    assert "docker__restart_container" in [t["name"] for t in work_a["tools"]]
+    # Conversation B opens with the same system prompt and first message but went elsewhere.
+    b = {**body, "messages": opening + [{"role": "assistant", "content": [{"type": "text", "text": "Hi!"}]},
+                                        {"role": "user", "content": "next"}]}
+    work_b, _ = proxy.rewrite_inline(b)
+    assert [t["name"] for t in work_b["tools"]] == [SEARCH_TOOL]
+
+
+def test_inline_state_is_bounded():
+    proxy = LoadoutProxy(mode="inline", ledger_size=3)
+    tools = [{"name": f"t{i}", "description": f"tool {i}", "input_schema": {"type": "object"}} for i in range(20)]
+    for i in range(10):
+        _, state = proxy.rewrite_inline({"tools": tools, "messages": [{"role": "user", "content": f"c{i}"}]})
+        state.loaded.append("t1")
+        proxy._remember_inline(state, {"role": "assistant", "content": [{"type": "text", "text": "x"}]})
+    assert len(proxy._loaded) == 3

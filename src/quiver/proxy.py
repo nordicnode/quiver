@@ -40,12 +40,18 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import hashlib
+import ipaddress
 import json
 import logging
 import os
 import tempfile
+import threading
 import time
+from array import array
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -81,6 +87,12 @@ UPSTREAM_FLAG = {"anthropic": "--upstream", "openai": "--openai-upstream"}
 FORMAT_NAME = {"anthropic": "Anthropic-format", "openai": "OpenAI-format"}
 CAPABILITY_TTL_S = 7 * 24 * 3600  # re-check a remembered upstream capability after a week
 MODES = ("auto", "native", "pinned", "inline")
+# The field that caps the output, per wire format, in the order to try them on an upstream not
+# known yet: Anthropic has one; Chat Completions has OpenAI's current field and the older one
+# that compatible servers may know instead (see LoadoutProxy.cap_fields).
+OUTPUT_CAP_FIELDS = {"anthropic": ("max_tokens",), "openai": ("max_completion_tokens", "max_tokens")}
+OUTPUT_CAP_FIELDS_ANY = ("max_tokens", "max_completion_tokens", "max_output_tokens")
+OUTPUT_CAP = "output_cap_field"  # CapabilityCache feature
 MAX_BREAKPOINTS = 4  # Anthropic's limit per request
 NO_TOOLS = "I could not find the right tools for this request."
 SEARCH_TASK_SCHEMA = {
@@ -117,40 +129,114 @@ def _record(tool: dict[str, Any]) -> ToolRecord:
     )
 
 
+def catalog_key(tools: list[dict[str, Any]]) -> str:
+    """Content hash of a tool list: everything search reads from it (name, description and
+    input schema), canonically serialised. Equal lists share one index; any change makes a new
+    one."""
+    doc = [[t.get("name"), t.get("description") or "", t.get("input_schema")] for t in tools]
+    return hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
 class ToolIndex:
-    """A planner over one request's tool list, cached by the list's names and descriptions.
+    """Search over one request's tool list, with an index cached per list (by
+    :func:`catalog_key`, least recently used dropped beyond ``max_cached``).
+
+    Building an index (embedding every tool, with dense search on) and planning are CPU work,
+    so :meth:`asearch` runs them on a worker thread and the event loop keeps serving every
+    other stream meanwhile. The worker is a single thread: the retrievers and the planner keep
+    caches that are not safe to share between threads, and one worker also means two requests
+    for the same new list build it once, not twice.
 
     ``enrich`` (optional) gets the records before indexing, e.g. to attach cached example
     requests (``Expander.apply``).
     """
 
-    def __init__(self, retriever_factory=HybridRetriever, enrich=None) -> None:
+    def __init__(self, retriever_factory=HybridRetriever, enrich=None, max_cached: int = 32) -> None:
         self._factory = retriever_factory
         self._enrich = enrich
-        self._cache: dict[int, tuple[Catalog, Planner, dict[str, str]]] = {}
+        self.max_cached = max_cached
+        self._cache: OrderedDict[str, tuple[Catalog, Planner, dict[str, str]]] = OrderedDict()
+        self._lock = threading.Lock()  # guards the cache for direct (non-worker) callers
+        self._worker: ThreadPoolExecutor | None = None
+        self.builds = 0
 
     def planner_for(self, tools: list[dict[str, Any]]) -> tuple[Planner, dict[str, str]]:
-        key = hash(tuple((t.get("name"), t.get("description", "")) for t in tools))
-        hit = self._cache.get(key)
-        if hit:
-            return hit[1], hit[2]
-        cat = Catalog()
-        by_q: dict[str, str] = {}
-        records = []
-        for t in tools:
-            rec = _record(t)
-            cat.add(rec)
-            records.append(rec)
-            by_q[rec.qualified] = t["name"]
-        if self._enrich:
-            self._enrich(records)
-        retr = self._factory()
-        retr.build(list(cat))
-        planner = Planner(cat, retr)
-        if len(self._cache) > 32:
-            self._cache.clear()
-        self._cache[key] = (cat, planner, by_q)
-        return planner, by_q
+        key = catalog_key(tools)
+        with self._lock:
+            hit = self._cache.get(key)
+            if hit:
+                self._cache.move_to_end(key)
+                return hit[1], hit[2]
+            cat = Catalog()
+            by_q: dict[str, str] = {}
+            records = []
+            for t in tools:
+                rec = _record(t)
+                cat.add(rec)
+                records.append(rec)
+                by_q[rec.qualified] = t["name"]
+            if self._enrich:
+                self._enrich(records)
+            retr = self._factory()
+            retr.build(list(cat))
+            planner = Planner(cat, retr)
+            self.builds += 1
+            self._cache[key] = (cat, planner, by_q)
+            while len(self._cache) > self.max_cached:
+                self._cache.popitem(last=False)
+            return planner, by_q
+
+    def search(self, tools: list[dict[str, Any]], query: str, max_tools: int) -> list[str]:
+        """The client's names of the tools to load for ``query`` (blocking)."""
+        planner, by_q = self.planner_for(tools)
+        return [by_q[p.tool] for p in planner.plan(query, max_tools=max_tools) if p.tool in by_q]
+
+    async def asearch(self, tools: list[dict[str, Any]], query: str, max_tools: int) -> list[str]:
+        """:meth:`search` on the worker thread."""
+        if self._worker is None:
+            self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="quiver-search")
+        return await asyncio.get_running_loop().run_in_executor(self._worker, self.search, tools, query, max_tools)
+
+
+class CachingEmbedder:
+    """An embedder with its vectors kept in memory by content hash, so a tool already embedded
+    for one tool list is not embedded again for the next (an app adding one tool, or two apps
+    sharing a server). Bounded: the least recently used vectors go first."""
+
+    def __init__(self, inner: Any, max_vectors: int = 20_000) -> None:
+        self.inner = inner
+        self.name = getattr(inner, "name", "custom")
+        self.max_vectors = max_vectors
+        self._vecs: OrderedDict[str, array] = OrderedDict()
+        self.embedded = 0  # texts actually sent to the model
+
+    def _key(self, kind: str, text: str) -> str:
+        return hashlib.sha256(f"{self.name}\0{kind}\0{text}".encode()).hexdigest()
+
+    def _many(self, kind: str, texts: list[str], embed) -> list[list[float]]:
+        keys = [self._key(kind, t) for t in texts]
+        todo = list(dict.fromkeys(t for t, k in zip(texts, keys, strict=True) if k not in self._vecs))
+        if todo:
+            self.embedded += len(todo)
+            for t, v in zip(todo, embed(todo), strict=True):
+                self._vecs[self._key(kind, t)] = array("f", v)
+        out = []
+        for k in keys:
+            self._vecs.move_to_end(k)
+            out.append(list(self._vecs[k]))
+        while len(self._vecs) > self.max_vectors:
+            self._vecs.popitem(last=False)
+        return out
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return self._many("doc", texts, self.inner.embed_documents)
+
+    def embed_queries(self, texts: list[str]) -> list[list[float]]:
+        many = getattr(self.inner, "embed_queries", None)
+        return self._many("query", texts, many or (lambda ts: [self.inner.embed_query(t) for t in ts]))
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.embed_queries([text])[0]
 
 
 def _task_text(messages: list[dict[str, Any]]) -> str:
@@ -242,7 +328,8 @@ def place_breakpoints(out: dict[str, Any], client_count: int) -> int:
 
 @dataclass
 class _InlineState:
-    key: str  # the conversation
+    prefix: str  # content hash of the conversation up to the new assistant message
+    loaded: list[str]  # tools in the tools array, in the order they were loaded
     by_name: dict[str, dict[str, Any]]
     searchable: list[dict[str, Any]]  # tools not loaded yet
 
@@ -288,7 +375,7 @@ class CapabilityCache:
             try:
                 data = json.loads(self.path.read_text())
                 self._entries = {k: v for k, v in data.items()
-                                 if isinstance(v, dict) and isinstance(v.get("native"), bool)}
+                                 if isinstance(v, dict) and (isinstance(v.get("native"), bool) or "value" in v)}
             except (OSError, ValueError, AttributeError) as e:
                 log.warning("ignoring unreadable capability cache %s: %s", self.path, e)
 
@@ -298,10 +385,31 @@ class CapabilityCache:
 
     def get(self, upstream: str, model: Any) -> bool | None:
         """True: native works; False: it does not; None: not known (yet, or any more)."""
-        e = self._entries.get(self.key(upstream, model))
+        e = self._fresh(self.key(upstream, model))
+        return None if e is None else e["native"]
+
+    def _fresh(self, key: str) -> dict[str, Any] | None:
+        e = self._entries.get(key)
         if e is None or self.clock() - float(e.get("checked", 0)) > self.ttl_s:
             return None
-        return e["native"]
+        return e
+
+    @staticmethod
+    def feature_key(feature: str, upstream: str, model: Any) -> str:
+        return f"{feature}@{CapabilityCache.key(upstream, model)}"
+
+    def get_feature(self, feature: str, upstream: str, model: Any) -> tuple[bool, Any]:
+        """(known, value) of another learned property of an upstream and model, such as which
+        field caps its output."""
+        e = self._fresh(self.feature_key(feature, upstream, model))
+        return (False, None) if e is None else (True, e["value"])
+
+    def put_feature(self, feature: str, upstream: str, model: Any, value: Any, why: str) -> None:
+        k = self.feature_key(feature, upstream, model)
+        log.info("upstream %s: %s = %r (%s)", k, feature, value, why)
+        self._entries[k] = {"value": value, "checked": self.clock(), "why": why}
+        if self.path:
+            self._save()
 
     def put(self, upstream: str, model: Any, native: bool, why: str) -> None:
         k = self.key(upstream, model)
@@ -407,7 +515,10 @@ class LoadoutProxy:
             raise ValueError(f"mode must be one of {', '.join(MODES)}")
         self.mode_setting = mode
         self.capabilities = capabilities or CapabilityCache()
-        self._loaded: dict[str, list[str]] = {}  # inline: conversation key -> loaded tool names, in order
+        # inline: what was loaded by the end of each assistant message the client was given, by
+        # the content hash of the conversation through it (LRU, like the pinned ledger).
+        self._loaded: OrderedDict[str, tuple[str, ...]] = OrderedDict()
+        self.inline_size = ledger_size
         self.ledger = Ledger(ledger_size)  # pinned: what the upstream saw, per assistant message
         self.resilience = resilience or ResilienceConfig()
         self._http = http  # for tests: a fake HTTP layer (see quiver.resilience.Http)
@@ -441,12 +552,57 @@ class LoadoutProxy:
                 [Upstream(sp, self.resilience, self._http, self.stats) for sp in specs], self.stats)
         return self._routers[shape]
 
-    def cap_output(self, body: dict[str, Any]) -> dict[str, Any]:
-        """Apply the default output cap when the client set none; a client's own cap stands."""
-        caps = ("max_tokens", "max_completion_tokens", "max_output_tokens")
-        if any(body.get(k) for k in caps) or not self.resilience.default_max_tokens:
-            return body
-        return {**body, "max_tokens": self.resilience.default_max_tokens}
+    def cap_fields(self, body: dict[str, Any], shape: str) -> list[str | None]:
+        """The output-cap fields to try, in order, for a request the client set no cap on (None:
+        send no cap). ``[None]`` when nothing is to be added: the client set its own cap, or the
+        default cap is off.
+
+        The field depends on the API, and for Chat Completions on the upstream: OpenAI's own
+        field is ``max_completion_tokens`` (its reasoning models reject ``max_tokens``), while
+        some compatible servers know only ``max_tokens``. So for an upstream and model not
+        known yet the proxy tries ``max_completion_tokens``, then ``max_tokens``, then no cap,
+        and remembers the first one the upstream accepts (:meth:`_capped`)."""
+        if any(body.get(k) for k in OUTPUT_CAP_FIELDS_ANY) or not self.resilience.default_max_tokens:
+            return [None]
+        known, field_ = self.capabilities.get_feature(OUTPUT_CAP, self.upstream_for(shape), body.get("model"))
+        if known:
+            return [field_]
+        fields: list[str | None] = list(OUTPUT_CAP_FIELDS[shape])
+        return fields + [None] if len(fields) > 1 else fields
+
+    def cap_output(self, body: dict[str, Any], shape: str = "anthropic") -> dict[str, Any]:
+        """``body`` with the default output cap in the first field :meth:`cap_fields` tries."""
+        field_ = self.cap_fields(body, shape)[0]
+        return body if field_ is None else {**body, field_: self.resilience.default_max_tokens}
+
+    async def _capped(self, body: dict[str, Any], shape: str,
+                      send: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]) -> dict[str, Any]:
+        """Send ``body`` with the default output cap in the field this upstream accepts. While
+        that is not known, a request the upstream refuses as invalid (400/422, before any of
+        the answer went out) is sent again with the next field, then with none; the field of
+        the first accepted try is remembered. When it is refused even with no cap, the fault is
+        the request's own and that refusal is raised."""
+        fields = self.cap_fields(body, shape)
+        probing = len(fields) > 1
+        for i, field_ in enumerate(fields):
+            try:
+                resp = await send(body if field_ is None else {**body, field_: self.resilience.default_max_tokens})
+            except UpstreamError as e:
+                refused = (e.kind == "client" and e.status in (400, 422) and not e.delivered
+                           and e.upstream in ("", self.upstream_for(shape)))
+                if not (probing and refused) or i + 1 == len(fields):
+                    raise
+                log.info("upstream %s refused the request with output cap %s (HTTP %s); trying %s",
+                         self.upstream_for(shape), field_, e.status, fields[i + 1] or "no cap")
+                continue
+            if probing:
+                if field_ is None:
+                    log.warning("upstream %s accepts no output-cap field; requests go uncapped",
+                                self.upstream_for(shape))
+                self.capabilities.put_feature(OUTPUT_CAP, self.upstream_for(shape), body.get("model"), field_,
+                                              f"accepted {field_ or 'a request with no cap'}")
+            return resp
+        raise AssertionError("unreachable")
 
     @property
     def mode(self) -> str:
@@ -501,11 +657,29 @@ class LoadoutProxy:
             self.stats["breakpoints_added"] += place_breakpoints(out, client_breakpoints)
         return out
 
-    @staticmethod
-    def _conv_key(body: dict[str, Any]) -> str:
-        msgs = body.get("messages") or []
-        first = next((m for m in msgs if m.get("role") == "user"), {})
-        return str(hash(json.dumps([body.get("system"), first.get("content")], sort_keys=True, default=str)))
+    def _inline_history(self, body: dict[str, Any]) -> tuple[str, list[str]]:
+        """(content hash of the conversation so far, the tools loaded by its latest assistant
+        message the proxy remembers). Keyed on the whole history, not on how it opens: two
+        conversations that start alike are still two conversations."""
+        shape = AnthropicShape()
+        h = chain(dumps(sorted(str(t.get("name", "")) for t in body.get("tools") or [])), shape.seed(body))
+        loaded: list[str] = []
+        for m in body.get("messages") or []:
+            h = chain(h, shape.canon(m))
+            if shape.is_assistant(m) and h in self._loaded:
+                self._loaded.move_to_end(h)
+                loaded = list(self._loaded[h])
+        return h, loaded
+
+    def _remember_inline(self, state: _InlineState, client_msg: dict[str, Any]) -> None:
+        """Remember what ``state`` loaded, for the conversation once it holds ``client_msg``."""
+        if not state.loaded:
+            return
+        key = chain(state.prefix, AnthropicShape().canon(client_msg))
+        self._loaded[key] = tuple(state.loaded)
+        self._loaded.move_to_end(key)
+        while len(self._loaded) > self.inline_size:
+            self._loaded.popitem(last=False)
 
     @staticmethod
     def _used_in_history(body: dict[str, Any]) -> list[str]:
@@ -518,12 +692,11 @@ class LoadoutProxy:
 
     # ---------------------------------------------------------------- inline
 
-    def rewrite_inline(self, body: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    def rewrite_inline(self, body: dict[str, Any]) -> tuple[dict[str, Any], _InlineState]:
         """Send the search tool, the core tools and what this conversation has loaded so far."""
         tools = body.get("tools") or []
         out = copy.deepcopy(body)
-        key = self._conv_key(body)
-        loaded = self._loaded.setdefault(key, [])
+        prefix, loaded = self._inline_history(body)
         for n in self._used_in_history(body):  # anything already called stays available
             if n not in loaded:
                 loaded.append(n)
@@ -539,7 +712,7 @@ class LoadoutProxy:
         deferrable = [t for t in tools if t.get("name") not in self.core and not _is_server_tool(t)]
         names = ", ".join(sorted(t["name"] for t in deferrable)[:400])
         out["tools"] = canonical([self._search_tool(len(deferrable), names)] + keep)
-        return out, searchable
+        return out, _InlineState(prefix, loaded, {t["name"]: t for t in tools}, searchable)
 
     def _search_tool(self, n: int, names: str, pinned: bool = False) -> dict[str, Any]:
         how = (" They come back with their input schemas; run them with quiver_call." if pinned else "")
@@ -552,18 +725,18 @@ class LoadoutProxy:
             "input_schema": SEARCH_TASK_SCHEMA,
         }
 
-    def _pick(self, candidates: list[dict[str, Any]], query: str, messages, max_tools: int | None = None) -> list[str]:
+    async def _pick(self, candidates: list[dict[str, Any]], query: str, messages,
+                    max_tools: int | None = None) -> list[str]:
         if not candidates:
             return []
-        planner, by_q = self.index.planner_for(candidates)
         if len(query.split()) < 4:
             query = f"{query} {_task_text(messages)}".strip()
         self.stats["searches"] += 1
-        return [by_q[p.tool] for p in planner.plan(query, max_tools=max_tools or self.max_tools) if p.tool in by_q]
+        return await self.index.asearch(candidates, query, max_tools or self.max_tools)
 
-    def _answer_search(self, body: dict[str, Any], block: dict[str, Any]) -> dict[str, Any]:
+    async def _answer_search(self, body: dict[str, Any], block: dict[str, Any]) -> dict[str, Any]:
         tools = [t for t in body["tools"] if t.get("name") != SEARCH_TOOL and t.get("defer_loading")]
-        names = self._pick(tools, (block.get("input") or {}).get("task") or "", body.get("messages", []))
+        names = await self._pick(tools, (block.get("input") or {}).get("task") or "", body.get("messages", []))
         refs = [{"type": "tool_reference", "tool_name": n} for n in names]
         if not refs:
             refs = [{"type": "text", "text": "No matching tools. Try describing the task differently."}]
@@ -579,11 +752,12 @@ class LoadoutProxy:
         self.stats["output_tokens"] += out
 
     async def _send(self, body: dict[str, Any], headers: dict[str, str], shape: str = "anthropic") -> dict[str, Any]:
-        body = self.cap_output({k: v for k, v in body.items() if k not in ("stream", "stream_options")})
-        if self.transport:
-            resp = await self.transport(json.loads(dumps(body)), headers)
-        else:
-            resp = await self.router(shape).complete(body, headers)
+        async def send(b: dict[str, Any]) -> dict[str, Any]:
+            if self.transport:
+                return await self.transport(json.loads(dumps(b)), headers)
+            return await self.router(shape).complete(b, headers)
+
+        resp = await self._capped({k: v for k, v in body.items() if k not in ("stream", "stream_options")}, shape, send)
         self._account(resp)
         return resp
 
@@ -643,9 +817,19 @@ class LoadoutProxy:
 
     async def _native(self, body: dict[str, Any], headers: dict[str, str],
                       check: _NativeCheck | None = None) -> dict[str, Any]:
-        work = self.rewrite(body)
+        async def nxt(work, content, searches):
+            return await self._native_next(work, content, searches)
+
+        return await self._search_loop(self.rewrite(body), headers, nxt, check)
+
+    async def _search_loop(self, work: dict[str, Any], headers: dict[str, str], nxt,
+                           check: _NativeCheck | None = None) -> dict[str, Any]:
+        """The non-streamed search loop of native and inline mode: send, answer the model's
+        searches inside the proxy (``nxt`` builds the next request), until it answers. Words
+        the model wrote in a search round open the client's message, as when streamed."""
         resp: dict[str, Any] = {}
-        for _ in range(MAX_SEARCH_ROUNDS + 1):
+        earlier: list[dict[str, Any]] = []
+        for rnd in range(MAX_SEARCH_ROUNDS + 1):
             if check:
                 check.next_request(work)
             resp = await self._send(work, headers)
@@ -654,22 +838,38 @@ class LoadoutProxy:
                 check.calls([b.get("name") for b in content if b.get("type") == "tool_use"])
             searches = [b for b in content if b.get("type") == "tool_use" and b.get("name") == SEARCH_TOOL]
             if not searches:
-                return resp
+                return self._with_earlier(resp, earlier)
             others = [b for b in content if b.get("type") == "tool_use" and b.get("name") != SEARCH_TOOL]
             if others:
                 # The model searched and called real tools in the same turn: return the real
                 # calls to the client and drop the search (its loads are not needed yet).
-                return {**resp, "content": [b for b in content if b.get("name") != SEARCH_TOOL]}
-            work = self._native_next(work, content, searches)
-        return resp
+                return self._with_earlier({**resp, "content": [b for b in content if b.get("name") != SEARCH_TOOL]},
+                                          earlier)
+            if rnd == MAX_SEARCH_ROUNDS:
+                # Out of rounds and still searching: the client has no search tool, so end in
+                # words instead of handing it a call it cannot run.
+                shape = AnthropicShape()
+                msg = shape.ensure_text(self._with_earlier(
+                    {**resp, "content": [b for b in content if b.get("name") != SEARCH_TOOL]}, earlier), NO_TOOLS)
+                return {**msg, "stop_reason": "end_turn"}
+            earlier.append({"role": "assistant", "content": content})
+            work = await nxt(work, content, searches)
+        raise AssertionError("unreachable")
 
-    def _native_next(self, work: dict[str, Any], content: list[dict[str, Any]],
+    @staticmethod
+    def _with_earlier(resp: dict[str, Any], earlier: list[dict[str, Any]]) -> dict[str, Any]:
+        if not earlier:
+            return resp
+        return {**resp, "content": AnthropicShape().with_earlier_text(
+            {"role": "assistant", "content": resp.get("content") or []}, earlier)["content"]}
+
+    async def _native_next(self, work: dict[str, Any], content: list[dict[str, Any]],
                      searches: list[dict[str, Any]]) -> dict[str, Any]:
         """The next request of a native search loop: the search turn and its answer appended."""
         work = copy.deepcopy(work)
         work["messages"] = list(work.get("messages", [])) + [
             {"role": "assistant", "content": content},
-            {"role": "user", "content": [self._answer_search(work, b) for b in searches]},
+            {"role": "user", "content": [await self._answer_search(work, b) for b in searches]},
         ]
         return work
 
@@ -685,28 +885,23 @@ class LoadoutProxy:
         return await self._pinned(shape, body, headers)
 
     async def _messages_inline(self, body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
-        work, searchable = self.rewrite_inline(body)
-        state = _InlineState(self._conv_key(body), {t["name"]: t for t in body.get("tools") or []}, searchable)
-        resp: dict[str, Any] = {}
-        for _ in range(MAX_SEARCH_ROUNDS + 1):
-            resp = await self._send(work, headers)
-            content = resp.get("content") or []
-            searches = [b for b in content if b.get("type") == "tool_use" and b.get("name") == SEARCH_TOOL]
-            if not searches:
-                return resp
-            if any(b.get("type") == "tool_use" and b.get("name") != SEARCH_TOOL for b in content):
-                return {**resp, "content": [b for b in content if b.get("name") != SEARCH_TOOL]}
-            work = self._inline_next(work, content, searches, state)
+        work, state = self.rewrite_inline(body)
+
+        async def nxt(work, content, searches):
+            return await self._inline_next(work, content, searches, state)
+
+        resp = await self._search_loop(work, headers, nxt)
+        self._remember_inline(state, {"role": "assistant", "content": resp.get("content") or []})
         return resp
 
-    def _inline_next(self, work: dict[str, Any], content: list[dict[str, Any]], searches: list[dict[str, Any]],
+    async def _inline_next(self, work: dict[str, Any], content: list[dict[str, Any]], searches: list[dict[str, Any]],
                      state: _InlineState) -> dict[str, Any]:
         """The next request of an inline search loop: found tools appended to the tool list,
         the search turn and its answer to the messages."""
-        loaded = self._loaded.setdefault(state.key, [])
+        loaded = state.loaded
         results = []
         for b in searches:
-            picks = self._pick(state.searchable, (b.get("input") or {}).get("task") or "", work.get("messages", []))
+            picks = await self._pick(state.searchable, (b.get("input") or {}).get("task") or "", work.get("messages", []))
             new = [n for n in picks if n not in loaded]
             loaded.extend(new)
             work = copy.deepcopy(work)
@@ -755,11 +950,11 @@ class LoadoutProxy:
         self.stats["ledger_hits"] = self.stats.get("ledger_hits", 0) + hits
         return out, h
 
-    def _classify(self, c: Call, by_name: dict[str, ToolDef], pinned: set[str], cands, messages):
+    async def _classify(self, c: Call, by_name: dict[str, ToolDef], pinned: set[str], cands, messages):
         """("pass", None) | ("real", (name, args)) | ("internal", (text, is_error))."""
         if c.name == SEARCH_TOOL:
             task = (c.args or {}).get("task") or ""
-            found = [by_name[n] for n in self._pick(cands, str(task), messages)]
+            found = [by_name[n] for n in await self._pick(cands, str(task), messages)]
             if not found:
                 return "internal", ("No matching tools. Try describing the task differently.", False)
             return "internal", (dumps({
@@ -783,7 +978,7 @@ class LoadoutProxy:
         d = by_name.get(name)
         if d is None or d.server_tool or name in INTERNAL:
             guess = name.replace(SEP, " ").replace("_", " ").replace("-", " ")
-            alts = [by_name[n] for n in self._pick(cands, guess, [], max_tools=3)]
+            alts = [by_name[n] for n in await self._pick(cands, guess, [], max_tools=3)]
             text = f"There is no tool named {name!r}."
             if alts:
                 text += " Closest: " + dumps([{"name": a.name, "input_schema": slim_schema(a.input_schema)} for a in alts])
@@ -799,10 +994,13 @@ class LoadoutProxy:
             return "internal", (text, True)
         return "real", (name, inner)
 
-    def _finish(self, shape: Shape, resp, a_up, verdicts, hidden, prefix: str) -> dict[str, Any]:
+    def _finish(self, shape: Shape, resp, a_up, verdicts, hidden, prefix: str,
+                earlier: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         """Hand the client its answer and remember what the upstream saw for it. Internal calls
         left in a turn that also has real ones are dropped, from the client's copy and from
-        the upstream's record alike (an unanswered call would make the next request invalid)."""
+        the upstream's record alike (an unanswered call would make the next request invalid).
+        Words the model wrote in ``earlier`` (hidden) rounds open the client's message, as they
+        do when the answer is streamed; the upstream has them in the hidden turns."""
         def upstream_form(c: Call) -> Any:
             return None if verdicts[c.id][0] == "internal" else c.raw
 
@@ -813,7 +1011,7 @@ class LoadoutProxy:
             return c.raw if kind == "pass" else shape.real_call(c, *val)
 
         up_msg = shape.map_calls(a_up, upstream_form)
-        client_msg = shape.map_calls(a_up, client_form)
+        client_msg = shape.with_earlier_text(shape.map_calls(a_up, client_form), earlier or [])
         stop = None
         if verdicts and all(v[0] == "internal" for v in verdicts.values()):  # out of rounds: end in words
             up_msg, client_msg = shape.ensure_text(up_msg, NO_TOOLS), shape.ensure_text(client_msg, NO_TOOLS)
@@ -844,13 +1042,14 @@ class LoadoutProxy:
         req = self._pinned_setup(shape, body)
         work = req.work
         resp: dict[str, Any] = {}
+        earlier: list[dict[str, Any]] = []  # the assistant messages of hidden rounds
         for rnd in range(MAX_SEARCH_ROUNDS + 1):
             resp = await self._send(work, headers, shape.name)
             a_up = shape.assistant(resp)
             seen_ids: set[str] = set()
             for i, c in enumerate(shape.calls(a_up)):
                 _fix_call_id(c.raw, seen_ids, req.prefix, rnd, i)
-            verdicts = {c.id: self._classify(c, req.by_name, req.pinned, req.cands, work["messages"])
+            verdicts = {c.id: await self._classify(c, req.by_name, req.pinned, req.cands, work["messages"])
                         for c in shape.calls(a_up)}
             internal = [cid for cid, v in verdicts.items() if v[0] == "internal"]
             final = len(internal) < len(verdicts) or not internal or rnd == MAX_SEARCH_ROUNDS
@@ -858,9 +1057,10 @@ class LoadoutProxy:
                 results = [(cid, verdicts[cid][1][0], verdicts[cid][1][1]) for cid in internal]
                 add = [a_up] + shape.results(results)
                 req.hidden += add
+                earlier.append(a_up)
                 work = {**work, "messages": work["messages"] + add}
                 continue
-            return self._finish(shape, resp, a_up, verdicts, req.hidden, req.prefix)
+            return self._finish(shape, resp, a_up, verdicts, req.hidden, req.prefix, earlier)
         return resp
 
     # ---------------------------------------------------------------- live streaming
@@ -940,8 +1140,7 @@ class LoadoutProxy:
             req = self._pinned_setup(shape, body)
             work, policy = req.work, _PinnedLive(self, shape, req)
         elif mode == "inline":
-            work, searchable = self.rewrite_inline(body)
-            state = _InlineState(self._conv_key(body), {t["name"]: t for t in body.get("tools") or []}, searchable)
+            work, state = self.rewrite_inline(body)
             policy = _InlineLive(self, state)
         else:
             work, policy = self.rewrite(body), _NativeLive(self)
@@ -970,11 +1169,12 @@ class LoadoutProxy:
             policy.start_round(rnd, work)
             relay.start_round()
             relay.decide = policy.decide
+            relay.on_attempt = policy.begin_attempt
             resp = await self._send_live(work, headers, shape.name, relay)
             aborted = bool(resp.get("quiver"))  # the loop detector cut the answer off
             await relay.close_round(complete=not aborted)
             result = relay.round_result()
-            nxt = None if aborted else policy.follow_up(work, result, last=rnd == MAX_SEARCH_ROUNDS)
+            nxt = None if aborted else await policy.follow_up(work, result, last=rnd == MAX_SEARCH_ROUNDS)
             if nxt is None:
                 break
             work = nxt
@@ -990,14 +1190,16 @@ class LoadoutProxy:
 
     async def _send_live(self, body: dict[str, Any], headers: dict[str, str], shape: str, relay: Relay
                          ) -> dict[str, Any]:
-        body = self.cap_output({k: v for k, v in body.items() if k not in ("stream", "stream_options")})
-        if self.transport:  # tests: a complete answer, relayed as the stream that would carry it
-            resp = await self.transport(json.loads(dumps(body)), headers)
-            await relay.begin()
-            for event, data in message_events(shape, resp):
-                await relay.event(event, data)
-        else:
-            resp = await self.router(shape).complete(body, headers, sink=relay)
+        async def send(b: dict[str, Any]) -> dict[str, Any]:
+            if self.transport:  # tests: a complete answer, relayed as the stream that would carry it
+                resp = await self.transport(json.loads(dumps(b)), headers)
+                await relay.begin()
+                for event, data in message_events(shape, resp):
+                    await relay.event(event, data)
+                return resp
+            return await self.router(shape).complete(b, headers, sink=relay)
+
+        resp = await self._capped({k: v for k, v in body.items() if k not in ("stream", "stream_options")}, shape, send)
         self._account(resp)
         return resp
 
@@ -1015,15 +1217,21 @@ class _Live:
     def start_round(self, rnd: int, work: dict[str, Any]) -> None:
         self.rnd = rnd
         self.work = work
-        self.hidden: list[dict[str, Any]] = []  # calls of this round the client does not get
-        self.real = 0  # calls of this round the client gets
+        self.begin_attempt()
 
-    def decide(self, raw: dict[str, Any]) -> dict[str, Any] | None:
+    def begin_attempt(self) -> None:
+        """An attempt at the current round starts (the first, or a retry or fallback). What an
+        earlier attempt decided is dropped: its calls are not in the answer that counts, and
+        answering them would make the next upstream request invalid."""
+        self.hidden: list[dict[str, Any]] = []  # calls of this attempt the client does not get
+        self.real = 0  # calls of this attempt the client gets
+
+    async def decide(self, raw: dict[str, Any]) -> dict[str, Any] | None:
         """A complete tool call -> what the client gets, or None to keep it in the proxy."""
         self.real += 1
         return raw
 
-    def follow_up(self, work: dict[str, Any], result: dict[str, Any], last: bool) -> dict[str, Any] | None:
+    async def follow_up(self, work: dict[str, Any], result: dict[str, Any], last: bool) -> dict[str, Any] | None:
         """The next upstream request after this round, or None when this round was the answer."""
         return None
 
@@ -1041,22 +1249,22 @@ class _NativeLive(_Live):
         if self.check:
             self.check.next_request(work)
 
-    def decide(self, raw):
+    async def decide(self, raw):
         if raw.get("name") == SEARCH_TOOL:
             self.hidden.append(raw)
             return None
-        return super().decide(raw)
+        return await super().decide(raw)
 
     def _searches(self, result):
         return [b for b in result.get("content") or [] if b.get("type") == "tool_use" and b.get("name") == SEARCH_TOOL]
 
-    def follow_up(self, work, result, last):
+    async def follow_up(self, work, result, last):
         if self.check:
             self.check.calls([b.get("name") for b in result.get("content") or [] if b.get("type") == "tool_use"])
         # A search alongside real calls is dropped: the real calls go to the client (as unstreamed).
         if last or self.real or not self.hidden:
             return None
-        return self.proxy._native_next(work, result.get("content") or [], self._searches(result))
+        return await self.proxy._native_next(work, result.get("content") or [], self._searches(result))
 
 
 class _InlineLive(_NativeLive):
@@ -1064,10 +1272,13 @@ class _InlineLive(_NativeLive):
         super().__init__(proxy)
         self.state = state
 
-    def follow_up(self, work, result, last):
+    async def follow_up(self, work, result, last):
         if last or self.real or not self.hidden:
             return None
-        return self.proxy._inline_next(work, result.get("content") or [], self._searches(result), self.state)
+        return await self.proxy._inline_next(work, result.get("content") or [], self._searches(result), self.state)
+
+    def finish(self, result, relay, no_tools):
+        self.proxy._remember_inline(self.state, relay.client_message())
 
 
 class _PinnedLive(_Live):
@@ -1076,16 +1287,16 @@ class _PinnedLive(_Live):
         self.shape = shape
         self.req = req
 
-    def start_round(self, rnd, work):
-        super().start_round(rnd, work)
+    def begin_attempt(self):
+        super().begin_attempt()
         self.seen: set[str] = set()
         self.verdicts: dict[str, tuple[str, Any]] = {}
 
-    def decide(self, raw):
+    async def decide(self, raw):
         _fix_call_id(raw, self.seen, self.req.prefix, self.rnd, len(self.verdicts))
         call = self.shape.call_of(raw)
         r = self.req
-        kind, val = self.verdicts[call.id] = self.proxy._classify(call, r.by_name, r.pinned, r.cands,
+        kind, val = self.verdicts[call.id] = await self.proxy._classify(call, r.by_name, r.pinned, r.cands,
                                                                   self.work["messages"])
         if kind == "internal":
             self.hidden.append(raw)
@@ -1093,7 +1304,7 @@ class _PinnedLive(_Live):
         self.real += 1
         return raw if kind == "pass" else self.shape.real_call(call, *val)
 
-    def follow_up(self, work, result, last):
+    async def follow_up(self, work, result, last):
         if last or self.real or not self.hidden:
             return None
         a_up = self.shape.assistant(result)
@@ -1116,6 +1327,10 @@ class _PinnedLive(_Live):
 _END = object()
 
 
+class StreamAborted(Exception):
+    """A streamed response's task was cancelled by something other than the client leaving."""
+
+
 async def _pump(run: Callable[[Callable[[str], Awaitable[None]]], Awaitable[None]]) -> AsyncIterator[str]:
     """Run ``run(emit)`` in a task and yield what it emits, as it emits it. An exception from
     ``run`` is raised here; closing the iterator early (the client went away) cancels ``run``,
@@ -1126,10 +1341,15 @@ async def _pump(run: Callable[[Callable[[str], Awaitable[None]]], Awaitable[None
         queue.put_nowait(text)
 
     async def main() -> None:
+        # However run() ends, the consumer is told: otherwise it waits on the queue forever and
+        # the client's stream never closes.
         try:
             await run(emit)
         except Exception as e:
             queue.put_nowait(e)
+        except BaseException as e:  # cancelled from inside run (not by the consumer), or exiting
+            queue.put_nowait(e)
+            raise
         else:
             queue.put_nowait(_END)
 
@@ -1139,6 +1359,10 @@ async def _pump(run: Callable[[Callable[[str], Awaitable[None]]], Awaitable[None
             item = await queue.get()
             if item is _END:
                 return
+            if isinstance(item, asyncio.CancelledError):
+                # Not the consumer's own cancel (that ends this generator first): a failure
+                # inside the proxy, reported as one rather than cancelling the caller.
+                raise StreamAborted("the response was cancelled inside the proxy") from item
             if isinstance(item, BaseException):
                 raise item
             yield item
@@ -1177,7 +1401,91 @@ def _error_response(e: UpstreamError, shape: str):
     return JSONResponse({"error": {"type": e.kind, "message": str(e)}}, status_code=status, headers=headers)
 
 
-def build_app(proxy: LoadoutProxy):
+LOOPBACK_NAMES = ("localhost",)
+
+
+def _host_name(host: str) -> str:
+    """The name part of a Host header or URL authority: no port, no IPv6 brackets, lower case."""
+    host = host.strip().lower()
+    if host.startswith("["):
+        return host[1:host.find("]")] if "]" in host else host[1:]
+    if host.count(":") == 1:
+        host = host.split(":", 1)[0]
+    return host.rstrip(".")
+
+
+def _is_ip(name: str) -> bool:
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return True
+
+
+@dataclass
+class RequestGuard:
+    """Keeps web pages from driving the proxy through the user's browser.
+
+    The proxy listens on the user's machine and may hold their API key
+    (``QUIVER_UPSTREAM_KEY``), so a page the user visits must not be able to send it requests:
+
+    * **Cross-site requests.** A browser marks every request with ``Sec-Fetch-Site`` and,
+      for a POST, ``Origin``. A request that is not ``same-origin``/``none`` by
+      ``Sec-Fetch-Site``, or carries an ``Origin`` not in ``allowed_origins``, is refused.
+      Agent apps, SDKs and curl send neither header.
+    * **Requests without a CORS preflight.** A model request must be
+      ``Content-Type: application/json``. A page can send ``text/plain`` or a form
+      cross-site without asking first; ``application/json`` makes the browser ask (a
+      preflight the proxy never grants).
+    * **DNS rebinding.** A page on a name that resolves to 127.0.0.1 is same-origin with the
+      proxy as far as the browser knows. The ``Host`` header still names the page's domain,
+      so a ``Host`` that is a domain name is refused unless it is ``localhost`` or in
+      ``allowed_hosts``. IP addresses are accepted: rebinding needs a domain.
+    """
+
+    allowed_origins: frozenset[str] = frozenset()  # e.g. "https://my-tool.example", exactly as sent
+    allowed_hosts: frozenset[str] = frozenset()  # extra DNS names the proxy is reached by
+
+    def __post_init__(self) -> None:
+        self.allowed_origins = frozenset(o.rstrip("/").lower() for o in self.allowed_origins)
+        self.allowed_hosts = frozenset(_host_name(h) for h in self.allowed_hosts)
+
+    def refusal(self, method: str, headers: dict[str, str]) -> tuple[int, str] | None:
+        """(HTTP status, reason) when the request must be refused, else None. ``headers``:
+        lower-case names."""
+        host = headers.get("host")
+        if host is not None:
+            name = _host_name(host)
+            if not (_is_ip(name) or name in LOOPBACK_NAMES or name in self.allowed_hosts):
+                return 403, (f"Host {host!r} is not allowed. Quiver's proxy answers to localhost and IP "
+                             f"addresses; start it with --allow-host {name} to reach it by that name.")
+        origin = headers.get("origin")
+        if origin is not None and origin.rstrip("/").lower() not in self.allowed_origins:
+            return 403, (f"Requests from web pages (Origin {origin!r}) are refused. If this page is yours, "
+                         f"start the proxy with --allow-origin {origin}.")
+        site = headers.get("sec-fetch-site")
+        if site is not None and site not in ("same-origin", "none") and origin is None:
+            return 403, f"Cross-site browser requests (Sec-Fetch-Site: {site}) are refused."
+        if method == "POST":
+            ctype = headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            if ctype != "application/json":
+                return 415, f"Content-Type must be application/json, not {ctype or 'missing'!r}."
+        return None
+
+
+def _client_error(status: int, message: str, shape: str):
+    from starlette.responses import JSONResponse
+
+    if shape == "anthropic":
+        etype = "permission_error" if status == 403 else "invalid_request_error"
+        return JSONResponse({"type": "error", "error": {"type": etype, "message": message}}, status_code=status)
+    return JSONResponse({"error": {"type": "invalid_request_error", "code": {403: "forbidden"}.get(status),
+                                   "message": message}}, status_code=status)
+
+
+def build_app(proxy: LoadoutProxy, guard: RequestGuard | None = None):
+    """The proxy's HTTP app. ``guard`` decides which requests are refused before they reach
+    the proxy (default: :class:`RequestGuard` with no extra origins or hosts)."""
     from starlette.applications import Starlette
     from starlette.requests import Request
     from starlette.responses import JSONResponse, StreamingResponse
@@ -1212,9 +1520,28 @@ def build_app(proxy: LoadoutProxy):
         return StreamingResponse(body(), media_type="text/event-stream",
                                  headers={"cache-control": "no-cache", "x-accel-buffering": "no"})
 
-    async def messages(request: Request):
-        body = await request.json()
+    guard = guard or RequestGuard()
+
+    async def admit(request: Request, shape: str):
+        """(body, headers) of an acceptable request, or the response refusing it."""
         headers = {k.lower(): v for k, v in request.headers.items()}
+        refused = guard.refusal(request.method, headers)
+        if refused:
+            log.warning("refused %s %s: %s", request.method, request.url.path, refused[1])
+            return None, _client_error(*refused, shape)
+        try:
+            body = await request.json()
+        except ValueError as e:
+            return None, _client_error(400, f"The request body is not valid JSON: {e}", shape)
+        if not isinstance(body, dict):
+            return None, _client_error(400, "The request body must be a JSON object.", shape)
+        return (body, headers), None
+
+    async def messages(request: Request):
+        ok, refused = await admit(request, "anthropic")
+        if refused:
+            return refused
+        body, headers = ok
         if body.get("stream"):
             return await live(proxy.stream_messages(body, headers), "anthropic")
         try:
@@ -1223,8 +1550,10 @@ def build_app(proxy: LoadoutProxy):
             return failure(e, "anthropic")
 
     async def chat(request: Request):
-        body = await request.json()
-        headers = {k.lower(): v for k, v in request.headers.items()}
+        ok, refused = await admit(request, "openai")
+        if refused:
+            return refused
+        body, headers = ok
         if body.get("stream"):
             return await live(proxy.stream_chat_completions(body, headers), "openai")
         try:
@@ -1232,7 +1561,10 @@ def build_app(proxy: LoadoutProxy):
         except Exception as e:
             return failure(e, "openai")
 
-    async def stats(_request: Request):
+    async def stats(request: Request):
+        refused = guard.refusal(request.method, {k.lower(): v for k, v in request.headers.items()})
+        if refused:
+            return _client_error(*refused, "openai")
         return JSONResponse(proxy.stats)
 
     return Starlette(routes=[

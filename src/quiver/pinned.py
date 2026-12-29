@@ -33,9 +33,12 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 SEARCH_TOOL = "quiver_search_tools"
 CALL_TOOL = "quiver_call"
@@ -141,6 +144,11 @@ class Shape:
         """``msg`` with ``text`` as its words when it has none (so it is never empty)."""
         raise NotImplementedError
 
+    def with_earlier_text(self, msg: dict[str, Any], earlier: list[dict[str, Any]]) -> dict[str, Any]:
+        """``msg`` with the words of ``earlier`` assistant messages (rounds the client never
+        saw, such as a hidden search) put before its own, as a streamed answer carries them."""
+        raise NotImplementedError
+
     def canon(self, msg: dict[str, Any]) -> str:
         """A form of a message that survives a client re-serialising it."""
         raise NotImplementedError
@@ -219,6 +227,11 @@ class AnthropicShape(Shape):
         if not any(isinstance(b, dict) and b.get("type") == "text" and b.get("text") for b in content):
             content.append({"type": "text", "text": text})
         return {**msg, "content": content}
+
+    def with_earlier_text(self, msg, earlier):
+        texts = [b for m in earlier for b in m.get("content") or []
+                 if isinstance(b, dict) and b.get("type") == "text" and b.get("text")]
+        return {**msg, "content": copy.deepcopy(texts) + list(msg.get("content") or [])} if texts else msg
 
     def canon(self, msg):
         c = msg.get("content")
@@ -305,6 +318,16 @@ class OpenAIShape(Shape):
     def ensure_text(self, msg, text):
         return msg if msg.get("content") else {**msg, "content": text}
 
+    def with_earlier_text(self, msg, earlier):
+        def words(m: dict[str, Any]) -> str:
+            c = m.get("content")
+            if isinstance(c, list):
+                return "".join(p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+            return c or ""
+
+        before = "".join(words(m) for m in earlier)
+        return {**msg, "content": before + words(msg)} if before else msg
+
     def canon(self, msg):
         role = msg.get("role")
         content = msg.get("content")
@@ -343,27 +366,43 @@ class Turn:
 
 
 class Ledger:
-    """What the upstream saw for each assistant message the client was given (LRU)."""
+    """What the upstream saw for each assistant message the client was given (LRU).
 
-    def __init__(self, capacity: int = 20_000) -> None:
+    Bounded by entries and by size: a turn holds its hidden search answers, schemas included,
+    so a long-lived proxy would otherwise grow to gigabytes. ``max_bytes`` counts each turn as
+    the length of its canonical JSON, measured once when it is stored."""
+
+    def __init__(self, capacity: int = 20_000, max_bytes: int = 256 << 20) -> None:
         self.capacity = capacity
-        self._turns: OrderedDict[str, Turn] = OrderedDict()
+        self.max_bytes = max_bytes
+        self._turns: OrderedDict[str, tuple[Turn, int]] = OrderedDict()
+        self.bytes = 0
 
     @staticmethod
     def key(prefix: str, assistant_canon: str) -> str:
         return _h(prefix, assistant_canon)
 
     def get(self, key: str) -> Turn | None:
-        t = self._turns.get(key)
-        if t is not None:
-            self._turns.move_to_end(key)
-        return t
+        hit = self._turns.get(key)
+        if hit is None:
+            return None
+        self._turns.move_to_end(key)
+        return hit[0]
 
     def put(self, key: str, turn: Turn) -> None:
-        self._turns[key] = turn
-        self._turns.move_to_end(key)
-        while len(self._turns) > self.capacity:
-            self._turns.popitem(last=False)
+        size = len(dumps([turn.before, turn.assistant]))
+        old = self._turns.pop(key, None)
+        if old is not None:
+            self.bytes -= old[1]
+        self._turns[key] = (turn, size)
+        self.bytes += size
+        while self._turns and (len(self._turns) > self.capacity or self.bytes > self.max_bytes):
+            _, (_, n) = self._turns.popitem(last=False)
+            self.bytes -= n
+
+    def turns(self) -> list[Turn]:
+        """Every turn held, oldest first."""
+        return [t for t, _ in self._turns.values()]
 
     def __len__(self) -> int:
         return len(self._turns)
@@ -375,8 +414,25 @@ def chain(prev: str, part: str) -> str:
 
 # ---------------------------------------------------------------- argument validation
 
+_UNUSABLE_LOGGED: set[str] = set()
+
+
+def _offline_registry() -> Any:
+    """An empty ``referencing`` registry with no retrieval: a ``$ref`` is resolved only inside
+    the schema itself. jsonschema otherwise fetches remote ``$ref`` URLs, which a tool schema
+    must never make the proxy do. None with a jsonschema too old to take a registry."""
+    try:
+        import referencing
+    except ImportError:  # pragma: no cover - jsonschema >= 4.18 depends on it
+        return None
+    return referencing.Registry()
+
+
 def validate(schema: dict[str, Any], args: Any, limit: int = 4) -> list[str]:
-    """Problems with ``args`` against a JSON Schema, in plain words; [] when they fit."""
+    """Problems with ``args`` against a JSON Schema, in plain words; [] when they fit.
+
+    A schema that cannot be used (malformed, or a ``$ref`` that does not resolve inside it) is
+    the tool's problem, not the model's: the call is let through, and the schema is logged once."""
     if not isinstance(args, dict):
         return ["arguments must be a JSON object"]
     try:
@@ -384,12 +440,23 @@ def validate(schema: dict[str, Any], args: Any, limit: int = 4) -> list[str]:
     except ImportError:  # pragma: no cover - jsonschema ships with the MCP SDK
         req = (schema or {}).get("required") or []
         return [f"'{p}' is a required property" for p in req if p not in args]
+    schema = schema or {}
     try:
-        cls = jsonschema.validators.validator_for(schema or {})
-        cls.check_schema(schema or {})
+        cls = jsonschema.validators.validator_for(schema)
+        cls.check_schema(schema)
     except jsonschema.SchemaError:
-        return []  # a malformed schema is the tool's problem, not the model's: let it through
-    errs = sorted(cls(schema or {}).iter_errors(args), key=lambda e: list(e.absolute_path))
+        return []
+    registry = _offline_registry()
+    validator = cls(schema, registry=registry) if registry is not None else cls(schema)
+    try:
+        errs = sorted(validator.iter_errors(args), key=lambda e: list(e.absolute_path))
+    except Exception as e:  # an unresolvable $ref (referencing.Unresolvable and jsonschema's wrapper)
+        key = hashlib.sha256(dumps(schema).encode()).hexdigest()
+        if key not in _UNUSABLE_LOGGED and len(_UNUSABLE_LOGGED) < 10_000:
+            _UNUSABLE_LOGGED.add(key)
+            log.warning("a tool's input schema cannot be used to check arguments (%s); its calls go through "
+                        "unchecked", e)
+        return []
     out = []
     for e in errs[:limit]:
         where = "/".join(str(p) for p in e.absolute_path)

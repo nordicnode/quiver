@@ -557,3 +557,220 @@ async def test_app_streams_sse_and_maps_early_failures_to_http_status():
     check_anthropic(events_of([raw.decode()]))
     status, _, raw = await asgi_post(app, "/v1/messages", body)
     assert status == 429 and json.loads(raw)["error"]["type"] == "rate_limit_error"
+
+
+# ---------------------------------------------------------------- a retried round starts afresh (#2)
+
+
+def _answered_and_used(req):
+    """(tool_result ids, tool_use ids) of an Anthropic request."""
+    used = {b["id"] for m in req["messages"] if m["role"] == "assistant" and isinstance(m["content"], list)
+            for b in m["content"] if b.get("type") == "tool_use"}
+    answered = {b["tool_use_id"] for m in req["messages"] if m["role"] == "user" and isinstance(m["content"], list)
+                for b in m["content"] if b.get("type") == "tool_result"}
+    return answered, used
+
+
+async def test_pinned_stream_retry_does_not_answer_calls_from_the_failed_attempt():
+    # Attempt 1 is a search call that completes, then the stream drops before message_stop:
+    # nothing reached the client, so the round is retried and the retry has a new call id.
+    dropped = a_start("msg_a") + a_tool(0, "toolu_A", SEARCH_TOOL, {"task": TASK})
+    http = StreamHttp(dropped, a_start("msg_b") + a_tool(0, "toolu_B", SEARCH_TOOL, {"task": TASK}) + a_end("tool_use"),
+                      a_start("msg_c") + a_text(0, "done") + a_end())
+    p = proxy(http)
+    msg = check_anthropic(events_of(await collect(p.stream_messages(
+        {"stream": True, "tools": anthropic_tools(), "messages": [{"role": "user", "content": TASK}]}))))
+    assert msg["content"] == [{"type": "text", "text": "done"}] and p.stats["retries"] == 1
+    answered, used = _answered_and_used(http.calls[2])
+    assert answered == used == {"toolu_B"}
+
+
+async def test_openai_pinned_stream_retry_does_not_answer_calls_from_the_failed_attempt():
+    # The call is complete (finish_reason came) but the stream drops before [DONE].
+    dropped = o_sse(o_delta(role="assistant"), *o_call(0, "call_A", SEARCH_TOOL, {"task": TASK}),
+                    o_finish("tool_calls"), done=False)
+    http = StreamHttp(dropped,
+                      o_sse(o_delta(role="assistant"), *o_call(0, "call_B", SEARCH_TOOL, {"task": TASK}),
+                            o_finish("tool_calls")),
+                      o_sse(o_delta(content="done"), o_finish("stop")))
+    p = proxy(http)
+    text, calls, finish, _ = check_openai(events_of(await collect(p.stream_chat_completions(
+        {"stream": True, "tools": openai_tools(), "messages": [{"role": "user", "content": TASK}]}))))
+    assert text == "done" and finish == "stop" and not calls
+    req = http.calls[2]
+    used = {c["id"] for m in req["messages"] if m["role"] == "assistant" for c in m.get("tool_calls") or []}
+    answered = {m["tool_call_id"] for m in req["messages"] if m["role"] == "tool"}
+    assert answered == used == {"call_B"}
+
+
+async def test_native_stream_retry_without_a_search_does_not_start_another_round():
+    # Attempt 1 searched and dropped; the retry answers directly. The dropped search must not
+    # make the proxy go round again with nothing to answer.
+    http = StreamHttp(a_start("msg_a") + a_tool(0, "toolu_A", SEARCH_TOOL, {"task": TASK}),
+                      a_start("msg_b") + a_text(0, "no tools needed") + a_end())
+    p = proxy(http, mode="native")
+    msg = check_anthropic(events_of(await collect(p.stream_messages(
+        {"stream": True, "tools": anthropic_tools(), "messages": [{"role": "user", "content": TASK}]}))))
+    assert msg["content"] == [{"type": "text", "text": "no tools needed"}] and len(http.calls) == 2
+
+
+# ---------------------------------------------------------------- web pages can't drive the proxy (#9)
+
+
+async def asgi_request(app, path, body=b"", headers=(), method="POST"):
+    sent = {"status": None, "body": b""}
+    msgs = [{"type": "http.request", "body": body, "more_body": False}]
+
+    async def receive():
+        return msgs.pop(0) if msgs else {"type": "http.disconnect"}
+
+    async def send(m):
+        if m["type"] == "http.response.start":
+            sent["status"] = m["status"]
+        elif m["type"] == "http.response.body":
+            sent["body"] += m.get("body", b"")
+
+    scope = {"type": "http", "method": method, "path": path, "raw_path": path.encode(), "query_string": b"",
+             "headers": [(k.encode(), v.encode()) for k, v in headers], "http_version": "1.1", "scheme": "http",
+             "server": ("127.0.0.1", 8787), "client": ("127.0.0.1", 5555), "root_path": "", "asgi": {"version": "3.0"}}
+    async with asyncio.timeout(WAIT):
+        await app(scope, receive, send)
+    return sent["status"], sent["body"]
+
+
+def _guarded_app(**guard):
+    from quiver.proxy import RequestGuard
+
+    keys = []
+
+    async def http(url, payload, headers, connect_s):
+        keys.append(headers.get("x-api-key") or headers.get("authorization"))
+        return await StreamHttp(a_start() + a_text(0, "ok") + a_end())(url, payload, headers, connect_s)
+
+    p = LoadoutProxy(upstream="https://up.example", openai_upstream="https://up.example", api_key="sk-SERVER-KEY",
+                     http=http, resilience=fast())
+    return build_app(p, RequestGuard(**guard)), keys
+
+
+BODY_JSON = json.dumps({"model": "x", "max_tokens": 5, "messages": [{"role": "user", "content": "hi"}]}).encode()
+LOCAL = ("host", "127.0.0.1:8787")
+JSON_CT = ("content-type", "application/json")
+
+
+async def test_cross_site_simple_post_is_refused_and_never_reaches_the_upstream():
+    app, keys = _guarded_app()
+    for path in ("/v1/messages", "/v1/chat/completions"):
+        status, _ = await asgi_request(app, path, BODY_JSON, [("content-type", "text/plain"), LOCAL,
+                                                               ("origin", "https://evil.example")])
+        assert status == 403
+        # Without Origin (old browsers), the text/plain body alone is refused.
+        status, _ = await asgi_request(app, path, BODY_JSON, [("content-type", "text/plain;charset=UTF-8"), LOCAL])
+        assert status == 415
+        status, _ = await asgi_request(app, path, BODY_JSON, [JSON_CT, LOCAL, ("sec-fetch-site", "cross-site")])
+        assert status == 403
+    assert keys == []
+
+
+async def test_dns_rebinding_host_is_refused():
+    app, keys = _guarded_app()
+    status, body = await asgi_request(app, "/v1/messages", BODY_JSON, [JSON_CT, ("host", "attacker.example:8787"),
+                                                                       ("sec-fetch-site", "same-origin")])
+    assert status == 403 and json.loads(body)["error"]["type"] == "permission_error"
+    status, _ = await asgi_request(app, "/quiver/stats", headers=[("host", "attacker.example:8787")], method="GET")
+    assert status == 403
+    assert keys == []
+
+
+async def test_agent_apps_and_allowed_origins_still_work():
+    app, keys = _guarded_app(allowed_origins=frozenset({"https://mine.example"}),
+                             allowed_hosts=frozenset({"quiver.internal"}))
+    for hdrs in ([JSON_CT, LOCAL], [JSON_CT, ("host", "localhost:8787")], [JSON_CT, ("host", "[::1]:8787")],
+                 [JSON_CT, ("host", "192.168.1.20:8787")], [JSON_CT, ("host", "quiver.internal:8787")],
+                 [("content-type", "application/json; charset=utf-8"), LOCAL],
+                 [JSON_CT, LOCAL, ("origin", "https://mine.example"), ("sec-fetch-site", "cross-site")]):
+        status, body = await asgi_request(app, "/v1/messages", BODY_JSON, hdrs)
+        assert status == 200, (hdrs, body)
+    assert keys and set(keys) == {"sk-SERVER-KEY"}
+    status, _ = await asgi_request(app, "/quiver/stats", headers=[LOCAL], method="GET")
+    assert status == 200
+
+
+async def test_malformed_json_is_a_400_in_the_clients_format():
+    app, _ = _guarded_app()
+    status, body = await asgi_request(app, "/v1/chat/completions", b"{not json", [JSON_CT, LOCAL])
+    assert status == 400 and json.loads(body)["error"]["type"] == "invalid_request_error"
+    status, body = await asgi_request(app, "/v1/messages", b"[1, 2]", [JSON_CT, LOCAL])
+    assert status == 400 and json.loads(body)["type"] == "error"
+
+
+# ---------------------------------------------------------------- nothing waits forever (#20)
+
+
+async def test_pump_ends_when_run_is_cancelled_from_inside():
+    from quiver.proxy import StreamAborted, _pump
+
+    async def run(emit):
+        await emit("event: a\n\n")
+        raise asyncio.CancelledError()  # e.g. a stray cancel from an inner cancel scope
+
+    it = _pump(run)
+    assert await anext(it) == "event: a\n\n"
+    try:
+        await asyncio.wait_for(anext(it), WAIT)
+    except StreamAborted:
+        pass
+    else:
+        raise AssertionError("expected StreamAborted")
+
+
+async def test_app_maps_an_aborted_stream_before_output_to_an_http_error():
+    p = proxy(StreamHttp())
+
+    async def run(*a, **k):
+        raise asyncio.CancelledError()
+
+    p._stream = run
+    status, _, raw = await asgi_post(build_app(p), "/v1/messages",
+                                     {"stream": True, "messages": [{"role": "user", "content": "x"}]})
+    assert status == 502 and json.loads(raw)["type"] == "error"
+
+
+async def test_error_body_that_stalls_is_cut_at_the_idle_timeout():
+    gate = asyncio.Event()  # never set: the error body never finishes
+
+    async def http(url, payload, headers, connect_s):
+        async def body():
+            yield b'{"error": {"message": "over'
+            await gate.wait()
+
+        return RawResponse(500, {"content-type": "application/json"}, body(), _noop)
+
+    p = proxy(http, resilience=fast(max_attempts=1, idle_s=0.1, total_s=30))
+    start = asyncio.get_running_loop().time()
+    try:
+        await p.messages({"model": "m", "max_tokens": 5, "messages": [{"role": "user", "content": "x"}]})
+    except UpstreamError as e:
+        assert e.status == 500 and e.kind == "server"
+    else:
+        raise AssertionError("expected an UpstreamError")
+    assert asyncio.get_running_loop().time() - start < 1.0
+
+
+async def test_plain_json_answer_that_stalls_is_a_timeout_not_a_hang():
+    gate = asyncio.Event()
+
+    async def http(url, payload, headers, connect_s):
+        async def body():
+            yield b'{"id": "m", "content": ['
+            await gate.wait()
+
+        return RawResponse(200, {"content-type": "application/json"}, body(), _noop)
+
+    p = proxy(http, resilience=fast(max_attempts=1, idle_s=0.1, total_s=30))
+    try:
+        await asyncio.wait_for(p.messages({"model": "m", "max_tokens": 5,
+                                           "messages": [{"role": "user", "content": "x"}]}), WAIT)
+    except UpstreamError as e:
+        assert e.kind == "timeout"
+    else:
+        raise AssertionError("expected a timeout")

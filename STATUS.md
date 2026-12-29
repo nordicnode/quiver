@@ -62,9 +62,9 @@ Living report, updated as work lands. Newest first.
 - Tool-call arguments reach the client in one piece, not incrementally; the client waits
   silently during a tool search (no keep-alive pings).
 - OpenAI streams: only choice 0 is relayed (`n` > 1 is not supported).
-- Out of search rounds with only hidden calls, the streamed answer ends with the
-  "could not find the right tools" text in native/inline mode too (unstreamed native/inline
-  still returns the last search call as is).
+- Out of search rounds with only hidden calls, the answer ends with the "could not find the
+  right tools" text in every mode, streamed or not (unstreamed native/inline used to return the
+  last search call as is; fixed on fix-proxy, #22).
 
 ## 2026-12-29: cache branch (prompt-cache work + proxy resilience)
 

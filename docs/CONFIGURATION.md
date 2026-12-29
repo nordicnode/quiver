@@ -118,13 +118,32 @@ exits and shows an example. A request in a format with no upstream gets a 404.
 | `--mode` | `auto` | `native`, `pinned` or `inline`; `auto` checks whether the upstream supports native and remembers it; see [HOW-IT-WORKS.md](HOW-IT-WORKS.md#the-model-proxy-quiver-proxy) |
 | `--capability-cache PATH` | `~/.cache/quiver/upstreams.json` | Where `auto` remembers which upstreams support native mode (`''`: memory only) |
 | `--host`, `--port` | `127.0.0.1`, `8787` | Where the proxy listens |
+| `--allow-origin ORIGIN` | none | A web page origin allowed to call the proxy (repeatable); see below |
+| `--allow-host NAME` | none | A DNS name the proxy is reached by, besides `localhost`, IP addresses and `--host` (repeatable) |
 | `-k` | `8` | Tools loaded per search |
 | `--core NAME ...` | none | Tools that are never held back |
-| `--dense MODEL` | `$QUIVER_DENSE_MODEL`, else `snowflake/snowflake-arctic-embed-m` | Embedding model or trained-model folder, or `''` for keyword-only |
+| `--dense MODEL` | `$QUIVER_DENSE_MODEL`, else `snowflake/snowflake-arctic-embed-m` | Embedding model or trained-model folder, or `''` for keyword-only. Without the `dense` extra installed, the proxy says so in one line and searches by keyword |
 | `--fallback URL` | none | Fallback Anthropic-format upstream (repeatable) |
 | `--openai-fallback URL` | none | Fallback OpenAI-format upstream (repeatable) |
 | `--max-concurrency N` | `0` (no limit) | Requests in flight per upstream; the rest wait in the proxy |
-| `--default-max-tokens N` | `8192` | Output cap when the client sets none (`0`: none) |
+| `--default-max-tokens N` | `8192` | Output cap when the client sets none (`0`: none). Sent as `max_tokens` to Anthropic-format upstreams and as `max_completion_tokens` to OpenAI-format ones; an OpenAI-compatible server that refuses that field gets `max_tokens` instead (or no cap), and the proxy remembers which one it took in the capability cache |
 | `--no-cache-breakpoints` | off | Native mode: don't add `cache_control` marks |
 
 `GET http://127.0.0.1:8787/quiver/stats` returns the proxy's counters.
+
+### Web pages cannot use the proxy
+
+The proxy runs on your machine and may hold your API key (`QUIVER_UPSTREAM_KEY`), so it
+refuses requests a web page in your browser could send it:
+
+- A model request must have `Content-Type: application/json` (otherwise `415`). A page can
+  send a `text/plain` request to another site without asking; a JSON one needs a CORS
+  preflight, which the proxy never grants.
+- A request with an `Origin` header, or with `Sec-Fetch-Site` other than `same-origin` or
+  `none`, comes from a web page and gets a `403`, unless its origin was given with
+  `--allow-origin`.
+- A request whose `Host` is a domain name other than `localhost`, `--host` or an
+  `--allow-host` name gets a `403`. This stops DNS rebinding, where a page on a domain that
+  resolves to `127.0.0.1` would otherwise count as the proxy's own origin.
+
+Agent apps, SDKs and `curl` send JSON and no `Origin`, so they are not affected.

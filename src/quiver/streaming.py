@@ -8,6 +8,8 @@ exact message the non-streaming endpoint would have returned.
 
 from __future__ import annotations
 
+import codecs
+import inspect
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -23,13 +25,20 @@ class StreamError(Exception):
 
 
 class SSEParser:
-    """Incremental Server-Sent Events parser: feed bytes, get (event, data) pairs."""
+    """Incremental Server-Sent Events parser: feed bytes, get (event, data) pairs.
+
+    Network chunks do not respect character boundaries, so bytes go through one incremental
+    UTF-8 decoder for the whole stream: a character split across two chunks is decoded once
+    both halves are in, never replaced. An event still incomplete when the stream ends is
+    dropped, as the SSE spec says.
+    """
 
     def __init__(self) -> None:
         self._buf = ""
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
     def feed(self, chunk: bytes | str) -> list[tuple[str, str]]:
-        self._buf += chunk.decode("utf-8", errors="replace") if isinstance(chunk, bytes) else chunk
+        self._buf += self._decoder.decode(chunk) if isinstance(chunk, bytes) else chunk
         self._buf = self._buf.replace("\r\n", "\n")
         out = []
         while "\n\n" in self._buf:
@@ -281,8 +290,13 @@ def sse_text(event: str, data: str, named: bool = True) -> str:
 
 Emit = Callable[[str], Awaitable[None]]
 # Called when a tool call has arrived in full, with the call as the upstream produced it (the
-# callee may fix its id in place). Returns the call to hand the client, or None to keep it.
+# callee may fix its id in place). Returns (or, when a coroutine function, resolves to) the
+# call to hand the client, or None to keep it.
 Decide = Callable[[dict[str, Any]], Any]
+
+
+async def _decided(out: Any) -> Any:
+    return await out if inspect.isawaitable(out) else out
 
 
 class Relay:
@@ -299,7 +313,9 @@ class Relay:
     Used as the ``sink`` of :meth:`quiver.resilience.Upstream.complete`: ``begin`` is called at
     the start of every attempt, ``event`` with every event of it (after the upstream's own
     accumulator accepted it), and ``delivered`` says whether this attempt has sent the client
-    anything (from then on the attempt must not be retried).
+    anything (from then on the attempt must not be retried). ``on_attempt`` (optional) is called
+    at the start of every attempt, so whoever ``decide`` reports to can drop what it learned
+    from an attempt that failed: a retry is a new answer, with new call ids.
     """
 
     shape = "base"
@@ -307,6 +323,7 @@ class Relay:
     def __init__(self, emit: Emit) -> None:
         self._emit = emit
         self.decide: Decide = lambda call: call
+        self.on_attempt: Callable[[], None] | None = None
         self.started = False  # the client has its message head
         self.finished = False
         self.delivered = False  # this attempt has sent the client something
@@ -326,6 +343,8 @@ class Relay:
             raise RuntimeError("a new attempt after output was delivered")
         self.attempts += 1
         self._reset_round()
+        if self.on_attempt is not None:
+            self.on_attempt()
 
     async def event(self, event: str, data: str) -> None:
         raise NotImplementedError
@@ -429,7 +448,7 @@ class AnthropicRelay(Relay):
         if i in self.decided:
             return
         block = self.acc.block(i)
-        out = self.decide(block)
+        out = await _decided(self.decide(block))
         self.decided[i] = block  # after decide: it may have fixed the id
         if out is None:
             return
@@ -543,7 +562,7 @@ class OpenAIRelay(Relay):
         if idx in self.decided or idx not in self.acc.calls:
             return
         call = json.loads(json.dumps(self.acc.calls[idx]))
-        out = self.decide(call)
+        out = await _decided(self.decide(call))
         self.decided[idx] = call
         if out is None:
             return
