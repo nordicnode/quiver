@@ -97,3 +97,16 @@ async def test_pipeline_wires_outputs(config):
         bad = await client.call_tool("quiver_pipeline", {"steps": [
             {"tool": "calendar__delete_event", "arguments": {"event_id": "$2.x"}}]})
         assert bad.is_error
+
+
+async def test_broken_upstream_does_not_take_gateway_down(tmp_path):
+    from quiver.config import ServerConfig
+
+    servers = demo_servers(["docker"]) + [ServerConfig(name="broken", command="/nonexistent/binary")]
+    cfg = Config(servers=servers, settings=Settings(data_dir=tmp_path))
+    async with Client(QuiverServer(cfg), raise_exceptions=True) as client:
+        out = json.loads(_text(await client.call_tool("quiver_catalog", {})))
+        status = {s["server"]: s for s in out["status"]}
+        assert status["docker"]["healthy"] and not status["broken"]["healthy"]
+        res = await client.call_tool("quiver_call", {"tool": "docker__list_containers", "arguments": {}})
+        assert not res.is_error

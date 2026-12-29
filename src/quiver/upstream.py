@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from typing import Any, Self
 
@@ -77,31 +76,60 @@ def _to_record(server: str, tool: Any) -> ToolRecord:
 
 
 class UpstreamPool:
-    def __init__(self, configs: list[ServerConfig], call_timeout_s: float = 120.0) -> None:
+    """Connects every upstream in parallel.
+
+    Each upstream gets an owner task that enters its client, signals ready, and holds the
+    connection open until shutdown. That keeps each client's cancel scopes inside one task
+    (which anyio requires) while a slow server never delays the others. Calls are made from
+    any task; only connect and disconnect happen in the owner.
+    """
+
+    def __init__(self, configs: list[ServerConfig], call_timeout_s: float = 120.0, start_timeout_s: float = 60.0) -> None:
         self.upstreams = {c.name: Upstream(c) for c in configs if c.enabled}
         self.call_timeout_s = call_timeout_s
-        self._stack = AsyncExitStack()
+        self.start_timeout_s = start_timeout_s
+        self._tg = None
+        self._stop = anyio.Event()
 
     async def __aenter__(self) -> Self:
-        await self._stack.__aenter__()
-        # Sequential on purpose: each client's cancel scopes belong to the task that entered
-        # them, so they must be entered (and later exited) from this same task.
+        self._tg = anyio.create_task_group()
+        await self._tg.__aenter__()
+        ready = []
         for up in self.upstreams.values():
-            await self._connect(up)
+            ev = anyio.Event()
+            ready.append(ev)
+            self._tg.start_soon(self._own, up, ev)
+        with anyio.move_on_after(self.start_timeout_s):
+            for ev in ready:
+                await ev.wait()
+        for up in self.upstreams.values():
+            if up.client is None and up.error is None:
+                up.error = f"did not start within {self.start_timeout_s:.0f}s"
         return self
 
     async def __aexit__(self, *exc: object) -> None:
-        await self._stack.__aexit__(*exc)
+        self._stop.set()
+        assert self._tg is not None
+        self._tg.cancel_scope.cancel()
+        await self._tg.__aexit__(None, None, None)
 
-    async def _connect(self, up: Upstream) -> None:
+    async def _own(self, up: Upstream, ready: anyio.Event) -> None:
         try:
             client = Client(_target(up.config), raise_exceptions=up.config.kind == "inprocess")
-            await self._stack.enter_async_context(client)
-            up.client = client
-            await self.refresh(up)
+            async with client:
+                up.client = client
+                try:
+                    await self.refresh(up)
+                except Exception as e:
+                    up.error = f"{type(e).__name__}: {e}"
+                ready.set()
+                await self._stop.wait()
         except Exception as e:  # one broken server must not take the gateway down
             up.error = f"{type(e).__name__}: {e}"
             log.warning("upstream %s failed to start: %s", up.name, up.error)
+        finally:
+            up.client = None if self._stop.is_set() else up.client
+            ready.set()
 
     async def refresh(self, up: Upstream) -> list[ToolRecord]:
         assert up.client is not None

@@ -73,7 +73,7 @@ def step_done(need: str, called: list[str]) -> bool:
     return need in called or bool(ALTERNATIVES.get(need, set()) & set(called))
 
 
-def chat(messages, tools, retries: int = 6):
+def chat(messages, tools, retries: int = 4):
     body = {"model": MODEL, "messages": messages, "tools": tools, "temperature": 0}
     data = json.dumps(body).encode()
     headers = {"content-type": "application/json"}
@@ -85,7 +85,7 @@ def chat(messages, tools, retries: int = 6):
             with urllib.request.urlopen(req, timeout=180) as r:
                 return json.loads(r.read())
         except Exception as e:  # rate limits and transient errors
-            wait = 20 * (attempt + 1)
+            wait = 60 * (attempt + 1)
             print(f"    ! {type(e).__name__}: {str(e)[:120]}; retry in {wait}s", file=sys.stderr)
             time.sleep(wait)
     raise RuntimeError("model endpoint kept failing")
@@ -202,6 +202,7 @@ def main():
     ap.add_argument("--limit", type=int, default=25)
     ap.add_argument("--dense", default="snowflake/snowflake-arctic-embed-m")
     ap.add_argument("--out", default="evals/agent_results.jsonl")
+    ap.add_argument("--pause", type=float, default=10.0, help="seconds between tasks (free endpoints rate-limit)")
     args = ap.parse_args()
     tasks = [t for t in {"blind": BLIND, "heldout": HELDOUT, "tuned": TASKS}[args.tasks]
              if not any(n.startswith("shell__") for n in t[1])][: args.limit]
@@ -212,24 +213,51 @@ def main():
         retr = HybridRetriever(DenseIndex(FastEmbedder(args.dense)))
     world = World(retr)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    summary = {}
+    conds = args.conditions.split(",")
+    done = set()
+    if Path(args.out).exists():
+        for line in Path(args.out).read_text().splitlines():
+            r = json.loads(line)
+            if r.get("model") == MODEL:
+                done.add((r["cond"], r["task"]))
+    # Interleave conditions per task, so a run cut short by rate limits still gives paired results.
     with open(args.out, "a") as f:
-        for cond in args.conditions.split(","):
-            solved = toks = wrongs = 0
-            for i, (task, need) in enumerate(tasks):
-                called, wrong, in_tok, turns = run_task(world, cond, task)
+        for i, (task, need) in enumerate(tasks):
+            for cond in conds:
+                if (cond, task) in done:
+                    continue
+                try:
+                    called, wrong, in_tok, turns = run_task(world, cond, task)
+                except RuntimeError as e:
+                    print(f"stopping: {e}. Re-run the same command to resume.", flush=True)
+                    report(args.out, conds)
+                    return
                 ok = all(step_done(n, called) for n in need)
-                solved += ok
-                toks += in_tok
-                wrongs += wrong
                 row = {"model": MODEL, "cond": cond, "task": task, "need": need, "called": called, "ok": ok,
                        "wrong": wrong, "input_tokens": in_tok, "turns": turns, "ts": time.time()}
                 f.write(json.dumps(row) + "\n")
                 f.flush()
                 print(f"[{cond}] {i + 1}/{len(tasks)} {'OK ' if ok else 'MISS'} tok={in_tok:6} {task[:60]}", flush=True)
-            summary[cond] = {"solved": solved / len(tasks), "avg_input_tokens": toks / len(tasks), "wrong_calls": wrongs}
-            print(cond, summary[cond], flush=True)
-    print(json.dumps(summary, indent=1))
+                time.sleep(args.pause)
+    report(args.out, conds)
+
+
+def report(path: str, conds: list[str]) -> None:
+    rows = [json.loads(line) for line in Path(path).read_text().splitlines()]
+    rows = [r for r in rows if r.get("model") == MODEL]
+    by_task: dict[str, dict[str, dict]] = {}
+    for r in rows:
+        by_task.setdefault(r["task"], {})[r["cond"]] = r
+    paired = [t for t, d in by_task.items() if all(c in d for c in conds)]
+    print(f"\n{len(paired)} tasks with every condition done ({MODEL})")
+    for c in conds:
+        rs = [by_task[t][c] for t in paired]
+        if not rs:
+            continue
+        solved = sum(r["ok"] for r in rs) / len(rs)
+        tok = sum(r["input_tokens"] for r in rs) / len(rs)
+        turns = sum(r["turns"] for r in rs) / len(rs)
+        print(f"  {c:7} solved {solved:4.0%}   avg input tokens {tok:8.0f}   avg turns {turns:4.1f}")
 
 
 if __name__ == "__main__":

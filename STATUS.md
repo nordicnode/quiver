@@ -21,7 +21,7 @@ Living report, updated as work lands. Newest first.
   tool loading.
 - Benchmarks: blind/dev/tuned retrieval sets, and an end-to-end agent benchmark on a free
   keyless model.
-- 23 tests (unit, MCP end-to-end, proxy); ruff clean; CI workflow.
+- 24 tests (unit, MCP end-to-end, proxy); ruff clean; CI workflow.
 
 **Measured** (blind set, committed before tuning)
 - Every needed tool in a 5-tool loadout: 88% (plain keyword search: 48%).
@@ -31,11 +31,10 @@ Living report, updated as work lands. Newest first.
 **Decisions**
 - Reranker off by default: no gain once example requests are on (dev set 90% at 5 tools
   either way) and about 6x slower on CPU.
-- Upstreams connect sequentially: MCP client cancel scopes must be entered and exited in
-  the same task. Parallel startup needs one owner task per upstream (planned).
+- Upstreams connect in parallel, each in its own owner task, since MCP client cancel scopes
+  must be entered and exited in the same task. A broken server is reported and skipped.
 
 **Next**
-- Parallel upstream startup (owner task per server).
 - Real-server validation (GitHub, filesystem, Slack official servers) and ToolRet run.
 - Auto-promote repeated sequences into named pipeline shortcuts.
 - Streaming passthrough in the proxy (it currently streams the final message only).
