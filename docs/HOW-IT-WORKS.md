@@ -16,9 +16,9 @@ fix the file, open a PR, tell Slack"). Quiver plans the whole task instead.
   and a step must fit the whole request to count.
 - **Hybrid retrieval.** BM25 with field weights and an everyday-words lexicon, plus a local
   embedding model (snowflake-arctic-embed-m via fastembed, CPU only), fused with reciprocal
-  rank fusion (k=20). It is the default when the `dense` extra is installed; without it,
-  Quiver runs keyword-only (`settings.dense.backend` or `QUIVER_DENSE_BACKEND` can force
-  either). An optional
+  rank fusion (k=20). Quiver runs keyword-only by default; with the `dense` extra installed,
+  `settings.dense.backend: fastembed` (or `auto`, or `QUIVER_DENSE_BACKEND`) turns on hybrid.
+  An optional
   cross-encoder reranker exists but is off by default: it gave no gain once example requests
   were on and was about 6x slower on CPU.
 - **Example requests per tool.** `quiver expand` has an LLM write ten everyday ways to ask for

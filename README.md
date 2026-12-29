@@ -46,9 +46,10 @@ pip install "quiver-mcp[dense] @ git+https://github.com/nordicnode/quiver"
 quiver search --demo "restart the web container and tell Slack"   # try it, no setup
 ```
 
-Search is hybrid when the `dense` extra is installed and keyword-only otherwise.
-`settings.dense.backend` (`auto` by default) or `QUIVER_DENSE_BACKEND` can force either; if
-the configured model cannot load, Quiver warns once and falls back to keyword search.
+Search is keyword-only by default. With the `dense` extra installed, set
+`settings.dense.backend: fastembed` (or `auto`, or `QUIVER_DENSE_BACKEND=fastembed|auto`) for
+hybrid search; if the configured model cannot load, Quiver warns once and falls back to
+keyword search.
 
 ### Option A: MCP gateway (Claude Desktop, Cursor, other MCP apps)
 

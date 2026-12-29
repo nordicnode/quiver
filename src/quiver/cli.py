@@ -33,7 +33,7 @@ servers:
 settings:
   expose: loadout          # loadout (recommended) | meta | all
   max_tools: 8
-  dense: { backend: auto }   # hybrid if 'quiver-mcp[dense]' is installed, else keyword; fastembed | none
+  dense: { backend: none }   # keyword only (default); fastembed (needs 'quiver-mcp[dense]') or auto for hybrid
   result_budget_chars: 12000
 """
 
@@ -139,10 +139,13 @@ def cmd_eval(args) -> None:
     from quiver.retrieval.dense import DenseIndex, resolve_embedder
     from quiver.retrieval.hybrid import HybridRetriever
 
-    data_dir = Settings().data_dir
+    settings = load_config(args.config).settings
+    data_dir = settings.data_dir
     embedder = resolve_embedder(
+        settings.dense_backend,
+        settings.dense_model,
+        str(data_dir / "models"),
         forced="fastembed" if args.dense else None,
-        cache_dir=str(data_dir / "models"),
     )
     dense = DenseIndex(embedder, data_dir / "vectors.json") if embedder else None
     retr = HybridRetriever(dense)
@@ -233,7 +236,8 @@ def cmd_proxy(args) -> None:
     )
 
     if args.dense is None:
-        factory = proxy_retriever_factory(cfg.settings.dense_backend, cfg.settings.dense_model)
+        backend = cfg.settings.dense_backend if cfg.settings.dense_backend_explicit else "fastembed"
+        factory = proxy_retriever_factory(backend, cfg.settings.dense_model)
     elif not args.dense.strip() or args.dense.strip().lower() == "none":
         factory = proxy_retriever_factory(forced="none")
     else:
@@ -314,9 +318,9 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(fn=cmd_approve)
 
     p = sub.add_parser("eval", help="run the built-in multi-step benchmark")
+    p.add_argument("-c", "--config", help="path to quiver.yaml (settings.dense and data_dir)")
     p.add_argument("-k", type=int, default=8)
-    p.add_argument("--dense", action="store_true",
-                   help="force the dense path (hybrid; needs fastembed); default auto uses it when installed")
+    p.add_argument("--dense", action="store_true", help="include the dense path (needs fastembed)")
     p.add_argument("--no-examples", action="store_true", help="ignore the generated example requests")
     p.set_defaults(fn=cmd_eval)
 
@@ -366,9 +370,9 @@ def main(argv: list[str] | None = None) -> None:
                    help="file that remembers which upstreams support native mode (default: "
                         "~/.cache/quiver/upstreams.json; '' to keep it in memory only)")
     p.add_argument("--dense", default=None,
-                   help="embedding model or exported model directory; default auto: hybrid if the dense extra "
-                        "is installed, else keyword (model: settings.dense.model, else $QUIVER_DENSE_MODEL, else "
-                        "snowflake/snowflake-arctic-embed-m); '' or none for keyword only")
+                   help="embedding model or exported model directory (default: settings.dense.model, else "
+                        "$QUIVER_DENSE_MODEL, else snowflake/snowflake-arctic-embed-m; hybrid when the dense "
+                        "extra is installed); '' or none for BM25 only")
     p.set_defaults(fn=cmd_proxy)
 
     p = sub.add_parser("init", help="write a starter quiver.yaml")

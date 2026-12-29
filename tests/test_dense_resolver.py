@@ -52,10 +52,15 @@ def test_auto_picks_fastembed_only_when_installed(monkeypatch):
 def test_config_flag_and_env_force_the_backend(monkeypatch):
     monkeypatch.setattr(dense, "fastembed_available", lambda: True)
     assert dense.resolve_backend("none", env={}) == "none"
-    assert dense.resolve_backend("fastembed", env={"QUIVER_DENSE_BACKEND": "none"}) == "fastembed"
-    assert dense.resolve_backend("auto", env={"QUIVER_DENSE_BACKEND": "none"}) == "none"
+    assert dense.resolve_backend("fastembed", env={}) == "fastembed"
+    assert dense.resolve_backend("auto", env={}) == "fastembed"
+    assert dense.resolve_backend("none", env={"QUIVER_DENSE_BACKEND": "fastembed"}) == "fastembed"
+    assert dense.resolve_backend("fastembed", env={"QUIVER_DENSE_BACKEND": "none"}) == "none"
+    assert dense.resolve_backend("none", env={"QUIVER_DENSE_BACKEND": "auto"}) == "fastembed"
     monkeypatch.setattr(dense, "fastembed_available", lambda: False)
-    assert dense.resolve_backend("auto", env={"QUIVER_DENSE_BACKEND": "fastembed"}) == "fastembed"
+    assert dense.resolve_backend("auto", env={}) == "none"
+    assert dense.resolve_backend("none", env={"QUIVER_DENSE_BACKEND": "auto"}) == "none"
+    assert dense.resolve_backend("none", env={"QUIVER_DENSE_BACKEND": "fastembed"}) == "fastembed"
     assert dense.resolve_backend(None, forced="fastembed", env={"QUIVER_DENSE_BACKEND": "none"}) == "fastembed"
     assert dense.resolve_backend("fastembed", forced="none", env={"QUIVER_DENSE_BACKEND": "fastembed"}) == "none"
 
@@ -111,17 +116,23 @@ def test_unknown_backend_warns_once_and_falls_back(caplog):
     assert len(notices) == 1 and "BM25" in notices[0]
 
 
-def test_settings_default_dense_backend_is_auto(tmp_path):
-    assert Settings().dense_backend == "auto"
+def test_settings_default_dense_backend_is_none(tmp_path):
+    assert Settings().dense_backend == "none"
     p = tmp_path / "q.yaml"
     p.write_text("settings: {}\n")
-    assert load_config(p).settings.dense_backend == "auto"
+    cfg = load_config(p).settings
+    assert cfg.dense_backend == "none" and cfg.dense_backend_explicit is False
+    p.write_text("settings:\n  dense: { backend: auto }\n")
+    cfg = load_config(p).settings
+    assert cfg.dense_backend == "auto" and cfg.dense_backend_explicit is True
     p.write_text("settings:\n  dense: { backend: none }\n")
-    assert load_config(p).settings.dense_backend == "none"
+    cfg = load_config(p).settings
+    assert cfg.dense_backend == "none" and cfg.dense_backend_explicit is True
 
 
 def test_gateway_uses_resolver_and_vector_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(dense, "FastEmbedder", lambda model, cache_dir=None: FakeEmbedder(model, cache_dir))
+    monkeypatch.delenv("QUIVER_DENSE_BACKEND")
     cfg = Config(settings=Settings(data_dir=tmp_path, warm_start=0, dense_backend="fastembed",
                                    dense_model="cfg/model"))
     gw = Gateway(cfg)
@@ -131,14 +142,18 @@ def test_gateway_uses_resolver_and_vector_cache(tmp_path, monkeypatch):
     assert emb.cache_dir == str(tmp_path / "models")
     assert gw.retriever.dense.cache_path == tmp_path / "vectors.json"
 
-    # Default settings are auto: hybrid when fastembed is installed, keyword otherwise.
-    monkeypatch.delenv("QUIVER_DENSE_BACKEND")
+    # Restored default: keyword even with fastembed installed; explicit auto or env selects hybrid.
     monkeypatch.setattr(dense, "fastembed_available", lambda: True)
     gw = Gateway(Config(settings=Settings(data_dir=tmp_path, warm_start=0)))
-    assert gw.retriever.mode == "hybrid"
-    monkeypatch.setattr(dense, "fastembed_available", lambda: False)
-    gw = Gateway(Config(settings=Settings(data_dir=tmp_path, warm_start=0)))
     assert gw.retriever.mode == "bm25" and gw.retriever.dense is None
+    gw = Gateway(Config(settings=Settings(data_dir=tmp_path, warm_start=0, dense_backend="auto")))
+    assert gw.retriever.mode == "hybrid"
+    monkeypatch.setenv("QUIVER_DENSE_BACKEND", "auto")
+    gw = Gateway(Config(settings=Settings(data_dir=tmp_path, warm_start=0)))
+    assert gw.retriever.mode == "hybrid"
+    monkeypatch.setenv("QUIVER_DENSE_BACKEND", "none")
+    gw = Gateway(Config(settings=Settings(data_dir=tmp_path, warm_start=0, dense_backend="fastembed")))
+    assert gw.retriever.mode == "bm25"
 
 
 def test_proxy_retriever_factory_uses_resolver(monkeypatch):
@@ -150,8 +165,11 @@ def test_proxy_retriever_factory_uses_resolver(monkeypatch):
     assert retr.dense.embedder.name == "fake-model"
     assert proxy_retriever_factory(forced="none") is HybridRetriever
     assert proxy_retriever_factory("none") is HybridRetriever
+    monkeypatch.delenv("QUIVER_DENSE_BACKEND")
     configured = proxy_retriever_factory("fastembed", "cfg/model")
     assert configured().dense is not None
+    monkeypatch.setenv("QUIVER_DENSE_BACKEND", "none")
+    assert proxy_retriever_factory("fastembed", "cfg/model") is HybridRetriever
 
 
 def test_proxy_cli_passes_config_and_flag_to_the_resolver(tmp_path, monkeypatch):
@@ -171,18 +189,22 @@ def test_proxy_cli_passes_config_and_flag_to_the_resolver(tmp_path, monkeypatch)
     monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
     base = ["proxy", "--openai-upstream", "https://api.example.com/v1", "--capability-cache", ""]
     cli.main(base)
-    assert seen[-1] == (("auto", None), {})
+    assert seen[-1] == (("fastembed", None), {})  # previous proxy default: model chosen -> fastembed
     cli.main([*base, "--dense", ""])
     assert seen[-1] == ((), {"forced": "none"})
     cli.main([*base, "--dense", "my/model"])
     assert seen[-1] == ((), {"dense_model": "my/model", "forced": "fastembed"})
-    (tmp_path / "quiver.yaml").write_text("settings:\n  dense: { backend: fastembed, model: cfg/model }\n")
+    (tmp_path / "quiver.yaml").write_text("settings:\n  dense: { backend: auto, model: cfg/model }\n")
     cli.main(base)
-    assert seen[-1] == (("fastembed", "cfg/model"), {})
+    assert seen[-1] == (("auto", "cfg/model"), {})
+    (tmp_path / "quiver.yaml").write_text("settings:\n  dense: { backend: none }\n")
+    cli.main(base)
+    assert seen[-1] == (("none", None), {})
 
 
 def test_eval_uses_resolver_and_persistent_vector_cache(tmp_path, monkeypatch):
     monkeypatch.setenv("QUIVER_HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
     calls = []
 
     def fake_resolve(configured=None, model=None, cache_dir=None, *, forced=None, env=None):
@@ -201,6 +223,7 @@ def test_eval_uses_resolver_and_persistent_vector_cache(tmp_path, monkeypatch):
 
     monkeypatch.setattr(evals, "run", fake_run)
     cli.main(["eval", "--dense", "-k", "3"])
+    assert calls[-1]["configured"] == "none"
     assert calls[-1]["forced"] == "fastembed"
     assert calls[-1]["cache_dir"] == str(tmp_path / "models")
     assert embeds == [1]
@@ -212,20 +235,35 @@ def test_eval_uses_resolver_and_persistent_vector_cache(tmp_path, monkeypatch):
     assert embeds == [1]
 
 
-def test_eval_default_uses_auto_and_dense_load_failure_falls_back(tmp_path, monkeypatch, caplog):
+def test_eval_is_keyword_by_default_and_config_or_env_selects_dense(tmp_path, monkeypatch):
     monkeypatch.setenv("QUIVER_HOME", str(tmp_path))
-    calls = []
-    real_resolve = dense.resolve_embedder
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("QUIVER_DENSE_BACKEND")
+    monkeypatch.setattr(dense, "fastembed_available", lambda: True)
+    monkeypatch.setattr(dense, "FastEmbedder", lambda model, cache_dir=None: FakeEmbedder(model, cache_dir))
+    seen = []
 
-    def fake_resolve(configured=None, model=None, cache_dir=None, *, forced=None, env=None):
-        calls.append(forced)
+    def fake_run(k=8, retriever=None, tasks=None, signals=True, expansions=False):
+        seen.append(retriever)
+        return []
 
-    monkeypatch.setattr(dense, "resolve_embedder", fake_resolve)
-    monkeypatch.setattr(evals, "run", lambda *a, **k: [])
+    monkeypatch.setattr(evals, "run", fake_run)
     cli.main(["eval"])
-    assert calls == [None]
+    assert seen[-1].mode == "bm25" and seen[-1].dense is None
 
-    monkeypatch.setattr(dense, "resolve_embedder", real_resolve)
+    (tmp_path / "quiver.yaml").write_text("settings:\n  dense: { backend: auto }\n")
+    cli.main(["eval"])
+    assert seen[-1].mode == "hybrid"
+    (tmp_path / "quiver.yaml").unlink()
+
+    monkeypatch.setenv("QUIVER_DENSE_BACKEND", "auto")
+    cli.main(["eval"])
+    assert seen[-1].mode == "hybrid"
+
+
+def test_eval_dense_load_failure_falls_back_with_one_warning(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("QUIVER_HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
 
     def missing(model, cache_dir=None):
         raise ImportError("No module named 'fastembed'")
