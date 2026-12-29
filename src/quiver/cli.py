@@ -140,10 +140,18 @@ def cmd_proxy(args) -> None:
         def factory():
             return HybridRetriever(DenseIndex(emb))
 
-    proxy = LoadoutProxy(upstream=args.upstream, core=args.core, max_tools=args.k, retriever_factory=factory,
-                         mode=args.mode)
-    print(f"mode: {proxy.mode}")
-    print(f"Quiver proxy -> {proxy.upstream}  (set ANTHROPIC_BASE_URL=http://{args.host}:{args.port})")
+    from quiver.resilience import ResilienceConfig, UpstreamSpec
+
+    fallbacks = [UpstreamSpec(u, "anthropic") for u in args.fallback] + \
+        [UpstreamSpec(u, "openai") for u in args.openai_fallback]
+    res = ResilienceConfig(max_concurrency=args.max_concurrency or None, default_max_tokens=args.default_max_tokens,
+                           fallbacks=fallbacks)
+    proxy = LoadoutProxy(upstream=args.upstream, openai_upstream=args.openai_upstream, core=args.core,
+                         max_tools=args.k, retriever_factory=factory, mode=args.mode,
+                         cache_breakpoints=not args.no_cache_breakpoints, resilience=res)
+    print(f"mode: {proxy.mode} (/v1/messages), {proxy.mode_for('openai')} (/v1/chat/completions)")
+    print(f"Quiver proxy -> {proxy.upstream} | {proxy.openai_upstream}  "
+          f"(set ANTHROPIC_BASE_URL=http://{args.host}:{args.port} or OPENAI_BASE_URL=http://{args.host}:{args.port}/v1)")
     uvicorn.run(build_app(proxy), host=args.host, port=args.port, log_level="warning")
 
 
@@ -191,15 +199,26 @@ def main(argv: list[str] | None = None) -> None:
     common(p)
     p.set_defaults(fn=cmd_expand)
 
-    p = sub.add_parser("proxy", help="Anthropic-format model proxy with built-in tool search (DeepSeek by default)")
+    p = sub.add_parser("proxy", help="model proxy with built-in tool search, Anthropic and OpenAI formats "
+                                     "(DeepSeek by default)")
     p.add_argument("--upstream", help="upstream Anthropic-format base URL (default: DeepSeek)")
+    p.add_argument("--openai-upstream", help="upstream OpenAI-format base URL for /v1/chat/completions "
+                                             "(default: DeepSeek)")
+    p.add_argument("--fallback", action="append", default=[], help="fallback Anthropic-format base URL (repeatable)")
+    p.add_argument("--openai-fallback", action="append", default=[], help="fallback OpenAI-format base URL")
+    p.add_argument("--max-concurrency", type=int, default=0,
+                   help="requests in flight per upstream; more wait in the proxy (0: no limit)")
+    p.add_argument("--default-max-tokens", type=int, default=8192,
+                   help="output cap applied when the client sets none (0: none)")
+    p.add_argument("--no-cache-breakpoints", action="store_true", help="native mode: don't add cache_control marks")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8787)
     p.add_argument("-k", type=int, default=8, help="tools loaded per search")
     p.add_argument("--core", nargs="*", default=[], help="tool names that are never deferred")
-    p.add_argument("--mode", default="auto", choices=["auto", "native", "inline"],
-                   help="native: defer_loading + tool_reference (DeepSeek, Anthropic); "
-                        "inline: Quiver manages the tool list itself (any Anthropic-format endpoint)")
+    p.add_argument("--mode", default="auto", choices=["auto", "native", "pinned", "inline"],
+                   help="native: defer_loading + tool_reference (DeepSeek, Anthropic); pinned: fixed tool list, "
+                        "found tools in the message stream, run through quiver_call (cache-safe anywhere); "
+                        "inline: found tools appended to the list (breaks the prompt cache on each load)")
     p.add_argument("--dense", default="snowflake/snowflake-arctic-embed-m", help="embedding model, or '' for BM25 only")
     p.set_defaults(fn=cmd_proxy)
 

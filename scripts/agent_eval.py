@@ -6,9 +6,15 @@ Conditions (same model, same tasks, same fake servers):
 * ``search`` : a typical search gateway: one ``search_tools`` meta-tool doing plain BM25
                over the task text, returning the top 8, plus ``call_tool``;
 * ``quiver`` : Quiver in loadout mode: ``quiver_find_tools`` loads tools into the list.
+* ``pinned`` : the client sends every tool, as in ``all``, through Quiver's model proxy in
+               pinned mode (``quiver.proxy``): the upstream sees a fixed tools array (search +
+               ``quiver_call``), the client sees ordinary calls of the real tools. This is the
+               cache-invariant product path, run for real, hidden search rounds included.
 
 A task counts as solved when the model has called every tool the task needs. We also log
-input tokens, turns and wrong-tool calls. The model is any OpenAI-compatible endpoint; the
+input tokens (all upstream requests, the proxy's hidden ones included), how many of them the
+provider served from its prompt cache, the uncached remainder (what is billed at full price),
+turns and wrong-tool calls. The model is any OpenAI-compatible endpoint; the
 default is a free, keyless one (Kilo AI Gateway), so anyone can reproduce the run.
 
     python scripts/agent_eval.py --conditions all,quiver --tasks blind --limit 10
@@ -98,11 +104,10 @@ def chat(messages, tools, retries: int = 4):
     raise RuntimeError("model endpoint kept failing")
 
 
-CACHE = {"tokens": 0}  # cached prompt tokens of the task being run
-
-
-PINNED_HINT = ("\nFirst call quiver_find_tools once with the whole task. It returns the tools you need with "
-               "their input schemas. Then run each one with quiver_call(name, arguments).")
+def cached_of(usage: dict) -> int:
+    """Prompt-cache hits as the provider reports them (OpenAI and DeepSeek styles)."""
+    return int((usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+               or usage.get("prompt_cache_hit_tokens") or usage.get("cached_tokens") or 0)
 
 
 def fn(name, desc, schema):
@@ -110,7 +115,7 @@ def fn(name, desc, schema):
 
 
 class World:
-    def __init__(self, retriever: HybridRetriever):
+    def __init__(self, retriever: HybridRetriever, retriever_factory=None):
         # The shell server is left out: a model can do almost anything through run_command,
         # which makes "did it use the right tool" unanswerable. Tasks that need it are skipped.
         self.records = [r for r in demo_records() if r.server != "shell"]
@@ -125,6 +130,32 @@ class World:
         self.bm25 = BM25Index()
         self.bm25.build([r for r in demo_records() if r.server != "shell"])  # baseline: no Quiver extras
         self.reducer = Reducer(ResultStore(None))
+        self.retriever_factory = retriever_factory or HybridRetriever
+        self._loop = None
+
+    def enrich(self, records) -> None:
+        """Give the proxy's records the same example requests the gateway's records have."""
+        for r in records:
+            mine = self.cat.get(r.qualified)
+            if mine is not None:
+                r.expansions = list(mine.expansions)
+
+    def proxy(self, chat_fn):
+        """Quiver's model proxy in pinned mode, in front of ``chat_fn``."""
+        from quiver.proxy import LoadoutProxy
+
+        async def transport(body, headers):
+            return chat_fn(body["messages"], body["tools"])
+
+        return LoadoutProxy(mode="pinned", transport=transport, max_tools=8, enrich=self.enrich,
+                            retriever_factory=self.retriever_factory)
+
+    def run(self, coro):
+        import asyncio
+
+        if self._loop is None:
+            self._loop = asyncio.new_event_loop()
+        return self._loop.run_until_complete(coro)
 
     def tool_def(self, q):
         r = self.cat.get(q)
@@ -139,13 +170,18 @@ class World:
         return "\n".join(c["text"] for c in red.content)
 
 
-def run_task(world: World, cond: str, task: str, max_turns: int = 12):
+def run_task(world: World, cond: str, task: str, max_turns: int = 12, chat_fn=None) -> dict:
+    """Run one task under one condition. Returns what was called and what it cost."""
+    chat_fn = chat_fn or chat
     called: list[str] = []
     wrong = 0
-    in_tok = 0
-    if cond == "all":
+    in_tok = cached = 0
+    proxy = None
+    if cond in ("all", "pinned"):
         tools = [world.tool_def(r.qualified) for r in world.records]
         sys_msg = SYSTEM
+        if cond == "pinned":
+            proxy = world.proxy(chat_fn)
     elif cond == "search":
         tools = [
             fn("search_tools", "Search the tool catalog. Returns tool names, descriptions and input schemas.",
@@ -160,30 +196,19 @@ def run_task(world: World, cond: str, task: str, max_turns: int = 12):
                     "into your tool list.",
                     {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]})]
         sys_msg = SYSTEM + QUIVER_HINT
-        if cond == "pinned":
-            # Cache-invariant loading: the tool list never changes during the conversation,
-            # so the provider's cached prompt is never invalidated. Loaded tools arrive in
-            # the message stream with their schemas and are called through quiver_call.
-            tools = [
-                fn("quiver_find_tools", "Find every tool needed for a task. Describe the WHOLE task. Returns "
-                   "the tools with their input schemas; call them with quiver_call.",
-                   {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]}),
-                fn("quiver_call", "Call a tool that quiver_find_tools returned.",
-                   {"type": "object", "properties": {"name": {"type": "string"}, "arguments": {"type": "object"}},
-                    "required": ["name", "arguments"]}),
-            ]
-            sys_msg = SYSTEM + PINNED_HINT
     messages = [{"role": "system", "content": sys_msg}, {"role": "user", "content": task}]
     loaded: list[str] = []
-    CACHE["tokens"] = 0
-    guard = LoopGuard() if cond in ("quiver", "pinned") else None
+    guard = LoopGuard() if cond == "quiver" else None
+    turn = 0
     for turn in range(max_turns):
-        resp = chat(messages, tools)
-        usage = resp.get("usage") or {}
-        in_tok += usage.get("prompt_tokens", 0)
-        # Prompt-cache hits, as the provider reports them (OpenAI and DeepSeek styles).
-        CACHE["tokens"] += int((usage.get("prompt_tokens_details") or {}).get("cached_tokens")
-                               or usage.get("prompt_cache_hit_tokens") or usage.get("cached_tokens") or 0)
+        if proxy is not None:
+            resp = world.run(proxy.chat_completions({"model": MODEL, "messages": messages, "tools": tools,
+                                                     "temperature": 0}))
+        else:
+            resp = chat_fn(messages, tools)
+            usage = resp.get("usage") or {}
+            in_tok += usage.get("prompt_tokens", 0)
+            cached += cached_of(usage)
         msg = resp["choices"][0]["message"]
         calls = msg.get("tool_calls") or []
         messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls} if calls
@@ -200,26 +225,19 @@ def run_task(world: World, cond: str, task: str, max_turns: int = 12):
                 picks = world.planner.plan(args.get("task", task), max_tools=8)
                 new = [p.tool for p in picks if p.tool not in loaded]
                 loaded += new
-                if cond == "pinned":
-                    out = json.dumps([{"name": p.tool, "description": short_description(world.cat.get(p.tool)),
-                                       "input_schema": slim_schema(world.cat.get(p.tool).input_schema)}
-                                      for p in picks])
-                else:
-                    tools += [world.tool_def(q) for q in new]  # append-only
-                    out = json.dumps({"loaded": new, "tools": [{"name": q, "description": world.cat.get(q).one_line()}
-                                                                for q in [p.tool for p in picks]]})
+                tools += [world.tool_def(q) for q in new]  # append-only
+                out = json.dumps({"loaded": new, "tools": [{"name": q, "description": world.cat.get(q).one_line()}
+                                                            for q in [p.tool for p in picks]]})
             elif name == "search_tools":
                 hits = [k for k, _ in world.bm25.search(args.get("query", ""), 8, expand=False)]
                 out = json.dumps([{"name": q, "description": short_description(world.cat.get(q)),
                                    "input_schema": slim_schema(world.cat.get(q).input_schema)} for q in hits])
-            elif name in ("call_tool", "quiver_call"):
+            elif name == "call_tool":
                 q = args.get("name", "")
                 rec = world.cat.resolve(q)
                 if rec:
                     called.append(rec.qualified)
                     out = world.run_tool(rec.qualified, args.get("arguments") or {})
-                    if guard and (nudge := guard.check("t", rec.qualified, args.get("arguments") or {}, out, loaded)):
-                        out += "\n" + nudge
                 else:
                     wrong += 1
                     out = f"Unknown tool {q}"
@@ -234,7 +252,10 @@ def run_task(world: World, cond: str, task: str, max_turns: int = 12):
                     wrong += 1
                     out = f"Unknown tool {name}"
             messages.append({"role": "tool", "tool_call_id": c.get("id", "x"), "content": out[:6000]})
-    return called, wrong, in_tok, turn + 1
+    if proxy is not None:  # every upstream request, the proxy's hidden search rounds included
+        in_tok, cached = proxy.stats["input_tokens"], proxy.stats["cached_input_tokens"]
+    return {"called": called, "wrong": wrong, "input_tokens": in_tok, "cached_tokens": cached,
+            "uncached_tokens": in_tok - cached, "turns": turn + 1}
 
 
 def main():
@@ -252,12 +273,16 @@ def main():
     sets = {"blind": BLIND, "blind2": BLIND2, "blind3": BLIND3, "heldout": HELDOUT, "tuned": TASKS}
     tasks = [t for t in sets[args.tasks]
              if not any(n.startswith("shell__") for n in t[1])][: args.limit]
-    retr = HybridRetriever()
+    factory = HybridRetriever
     if args.dense != "none":
         from quiver.retrieval.dense import DenseIndex, FastEmbedder
 
-        retr = HybridRetriever(DenseIndex(FastEmbedder(args.dense)))
-    world = World(retr)
+        emb = FastEmbedder(args.dense)
+
+        def factory():
+            return HybridRetriever(DenseIndex(emb))
+
+    world = World(factory(), factory)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     conds = args.conditions.split(",")
     done = set()
@@ -273,18 +298,17 @@ def main():
                 if (cond, task) in done:
                     continue
                 try:
-                    called, wrong, in_tok, turns = run_task(world, cond, task)
+                    res = run_task(world, cond, task)
                 except RuntimeError as e:
                     print(f"stopping: {e}. Re-run the same command to resume.", flush=True)
                     report(args.out, conds)
                     return
-                ok = all(step_done(n, called) for n in need)
-                row = {"model": MODEL, "cond": cond, "task": task, "need": need, "called": called, "ok": ok,
-                       "wrong": wrong, "input_tokens": in_tok, "cached_tokens": CACHE["tokens"], "turns": turns,
-                       "ts": time.time()}
+                ok = all(step_done(n, res["called"]) for n in need)
+                row = {"model": MODEL, "cond": cond, "task": task, "need": need, "ok": ok, **res, "ts": time.time()}
                 f.write(json.dumps(row) + "\n")
                 f.flush()
-                print(f"[{cond}] {i + 1}/{len(tasks)} {'OK ' if ok else 'MISS'} tok={in_tok:6} {task[:60]}", flush=True)
+                print(f"[{cond}] {i + 1}/{len(tasks)} {'OK ' if ok else 'MISS'} tok={res['input_tokens']:6} "
+                      f"uncached={res['uncached_tokens']:6} {task[:60]}", flush=True)
                 time.sleep(args.pause)
     report(args.out, conds)
 
@@ -305,8 +329,10 @@ def report(path: str, conds: list[str]) -> None:
         tok = sum(r["input_tokens"] for r in rs) / len(rs)
         turns = sum(r["turns"] for r in rs) / len(rs)
         cached = sum(r.get("cached_tokens", 0) for r in rs) / len(rs)
-        print(f"  {c:7} solved {solved:4.0%}   avg input tokens {tok:8.0f}   of which cached {cached:8.0f} "
-              f"({cached / tok if tok else 0:.0%})   uncached {tok - cached:8.0f}   avg turns {turns:4.1f}")
+        # Uncached input is what is billed at the full price: the number the cache work moves.
+        uncached = sum(r.get("uncached_tokens", r["input_tokens"] - r.get("cached_tokens", 0)) for r in rs) / len(rs)
+        print(f"  {c:7} solved {solved:4.0%}   avg input tokens {tok:8.0f}   cached {cached:8.0f} "
+              f"({cached / tok if tok else 0:.0%})   uncached {uncached:8.0f}   avg turns {turns:4.1f}")
 
 
 if __name__ == "__main__":

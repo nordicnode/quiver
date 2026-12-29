@@ -72,7 +72,8 @@ async def test_inline_mode_loads_into_tool_list():
         return {"content": [{"type": "tool_use", "id": "c1", "name": "docker__restart_container",
                              "input": {"container": "web"}}], "stop_reason": "tool_use"}
 
-    proxy = LoadoutProxy(upstream="https://apihub.example.com/v1", transport=upstream)
+    assert LoadoutProxy(upstream="https://apihub.example.com/v1").mode == "pinned"  # auto: cache-safe
+    proxy = LoadoutProxy(upstream="https://apihub.example.com/v1", transport=upstream, mode="inline")
     assert proxy.mode == "inline"
     body = {"tools": _client_tools(), "messages": [{"role": "user", "content": "restart web and tell slack"}]}
     out = await proxy.messages(body)
@@ -106,3 +107,44 @@ def test_inline_prefix_is_cache_stable():
     a, b = first["tools"], second["tools"]
     assert json.dumps(a, sort_keys=True) == json.dumps(b[: len(a)], sort_keys=True)
     assert [t["name"] for t in b[len(a):]] == ["t5", "t9"]
+
+
+def _marks(body):
+    out = []
+    for t in body["tools"]:
+        if "cache_control" in t:
+            out.append(("tool", t["name"]))
+    for m in body["messages"]:
+        for b in m["content"] if isinstance(m["content"], list) else []:
+            if "cache_control" in b:
+                out.append(("msg", b.get("text") or b.get("type")))
+    return out
+
+
+def test_native_breakpoints_on_last_prompt_tool_and_latest_message():
+    proxy = LoadoutProxy(upstream="https://api.anthropic.com", core=["slack__slack_post_message"])
+    body = {"tools": _client_tools(), "messages": [{"role": "user", "content": "first"},
+                                                    {"role": "assistant", "content": "ok"},
+                                                    {"role": "user", "content": "restart web"}]}
+    out = proxy.rewrite(body)
+    # The last tool that stays in the prompt (deferred tools can't carry cache_control).
+    assert _marks(out) == [("tool", "slack__slack_post_message"), ("msg", "restart web")]
+    kept = [t for t in out["tools"] if not t.get("defer_loading")]
+    assert [t["name"] for t in kept] == [SEARCH_TOOL, "slack__slack_post_message"]
+    assert "cache_control" not in str(body)  # the client's request is untouched
+
+
+def test_breakpoints_respect_client_marks_and_limit():
+    proxy = LoadoutProxy(upstream="https://api.anthropic.com")
+    eph = {"type": "ephemeral"}
+    # The client already marked three blocks, including the latest one: we add only the tool mark.
+    msgs = [{"role": "user", "content": [{"type": "text", "text": f"m{i}", "cache_control": eph}]} for i in range(3)]
+    out = proxy.rewrite({"tools": _client_tools(), "messages": msgs})
+    assert sum(1 for k, _ in _marks(out) if k == "tool") == 1 and len(_marks(out)) == 4
+    # Four client marks: nothing added.
+    msgs4 = msgs + [{"role": "user", "content": [{"type": "text", "text": "m3", "cache_control": eph}]}]
+    out = proxy.rewrite({"tools": _client_tools(), "messages": msgs4})
+    assert len(_marks(out)) == 4 and not any(k == "tool" for k, _ in _marks(out))
+    # Configurable off.
+    off = LoadoutProxy(upstream="https://api.anthropic.com", cache_breakpoints=False)
+    assert _marks(off.rewrite({"tools": _client_tools(), "messages": [{"role": "user", "content": "x"}]})) == []

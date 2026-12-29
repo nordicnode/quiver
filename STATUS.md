@@ -2,6 +2,69 @@
 
 Living report, updated as work lands. Newest first.
 
+## 2026-12-29: cache branch (prompt-cache work + proxy resilience)
+
+**Done**
+- **Proxy pinned mode** (`quiver/pinned.py`, `quiver/proxy.py`). The tools array sent upstream never
+  changes: `quiver_search_tools`, a `quiver_call(name, arguments)` dispatcher, and the core tools.
+  Found tools come back as slim schemas in the search result (message stream, append-only). A
+  `quiver_call` is checked against the real tool's JSON Schema (jsonschema); a bad call gets the
+  errors plus the schema and is retried inside the proxy. The client only ever sees normal calls
+  of the real tools. A content-addressed ledger (hash of everything before an assistant message +
+  that message) remembers what the upstream saw, hidden search turns included, so the next client
+  turn is replayed byte-for-byte; on a miss (restart, edited history) real calls are rewritten
+  into `quiver_call` form deterministically. Both `/v1/messages` (Anthropic) and
+  `/v1/chat/completions` (OpenAI) are served. Usage of the hidden rounds is counted in
+  `/quiver/stats`; the client's response carries the last round's usage (it is read as context
+  size by clients such as Claude Code).
+- **Mode choice**: `auto` = native for Anthropic-format upstreams with `defer_loading` (DeepSeek,
+  anthropic.com), pinned everywhere else, always pinned for `/chat/completions`. `inline` is
+  explicit only now (it was auto's choice for resellers before).
+- **Canonical serialisation**: tools are sent with sorted keys, core tools sorted by name, the
+  search tool's name list sorted; equal catalogs give equal bytes in any order.
+- **Cache breakpoints (native mode)**: `cache_control: ephemeral` on the last tool that is in the
+  prompt (deferred tools can't carry one) and on the last block of the client's latest message;
+  never more than 4 counting the client's, never on a block the client marked. `cache_breakpoints=False`
+  / `--no-cache-breakpoints` turns it off. Client-marked tools are not deferred.
+- **Read-only memo in the gateway**: identical calls (same canonical arguments) of read-only tools
+  within `memo_ttl_s` (default 60 s, 0 off) in one session return the remembered result with a
+  note. Read-only = `readOnlyHint` when the server says (a `destructiveHint` rules it out), else
+  the existing read-verb check from `signals.py` (now `names_a_read`). Any other call clears the
+  session's memo; errors are never stored; the loop guard still sees repeats.
+- **Agent benchmark**: the `pinned` condition now runs the real proxy end to end (client sends all
+  tools, as in `all`); rows carry `uncached_tokens`; the report prints it. Offline test with a stub
+  model behind a simulated prefix cache.
+- **Proxy resilience** (`quiver/resilience.py`, `quiver/streaming.py`, `quiver/repetition.py`):
+  upstream is always streamed and read back into one message; separate connect / first-byte /
+  idle / total timeouts; retries with exponential backoff and equal jitter, honouring
+  `Retry-After`/`retry-after-ms`; a 429 is a concurrency limit (short wait) when the provider's
+  rate-limit headers show quota left or its error names concurrency, else a rate limit (long
+  wait, or the reset header); 5xx/408/timeouts/dropped streams retried, other 4xx not; nothing
+  retried once output was handed on; per-upstream concurrency limiter (queues in the proxy);
+  circuit breaker (5 failed attempts, 30 s, half-open trial) with fallback upstreams
+  (`--fallback`, `--openai-fallback`, optional model override); default output cap 8192 when the
+  client sets none; degenerate output stopped mid-stream, trimmed to one copy of the loop, marked
+  `max_tokens`/`length` with a `quiver.stopped: repetition` field. Stats: retries, aborts,
+  breaker_trips, fallbacks, timeouts, upstream_errors, queued.
+
+**Measured**
+- Loop detector (32-char n-grams, 6,000-char window): repetition ratio on this repo's prose, code,
+  Markdown and lexicon JSON peaks at 0.21; on 60-issue JSON lists 0.47 (compact) / 0.53 (pretty).
+  Sentence, word and paragraph loops reach 0.92 to 1.00 and trip after 1,517 chars; 400- and
+  800-char-period loops trip at 0.85 after 2.7k / 5.4k chars; a 1,200-char period does not (0.80).
+  Threshold 0.85.
+- Offline stub benchmark (not a model measurement): share of input served from cache, pinned 69%
+  vs quiver (append-to-list) 62% vs all 66%; uncached tokens pinned 1,700 vs all 5,670. Real-model
+  runs still to do.
+
+**Limits**
+- The proxy buffers each answer before the client sees it (it must inspect every round for search
+  calls), so streaming to the client starts at the end; the no-retry-after-delivery rule is
+  enforced in the transport (`on_delta`) for when live forwarding is added.
+- Fallbacks must speak the same wire format as the request; no cross-format translation.
+- Pinned mode drops a search or an invalid call that shares a turn with valid real calls.
+- The ledger is in memory (LRU, 20k turns): a proxy restart costs one cache miss per conversation.
+
 ## 2026-12-29: v0.3.1
 
 **Done**

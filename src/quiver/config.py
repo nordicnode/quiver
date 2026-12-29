@@ -16,6 +16,7 @@ settings:
   pinned: [github__get_me]
   dense: { backend: fastembed, model: snowflake/snowflake-arctic-embed-m }   # or backend: none
   result_budget_chars: 12000
+  memo_ttl_s: 60         # repeat read-only calls within 60 s answered from memory (0: off)
   policies:
     github__list_issues: { fields: [number, title, state, user.login], max_items: 30 }
 ```
@@ -84,6 +85,9 @@ class Settings:
     # Which project's habits to learn and use. Default: $QUIVER_PROJECT, else the folder name.
     project: str = field(default_factory=lambda: os.environ.get("QUIVER_PROJECT") or Path.cwd().name)
     warm_start: int = 5  # preload this many of the project's favourite tools at startup
+    # Identical read-only calls within this many seconds in one session are answered from
+    # memory instead of the upstream (0 turns it off). Any other call clears the memory.
+    memo_ttl_s: float = 60.0
 
 
 @dataclass
@@ -128,6 +132,7 @@ def load_config(path: str | Path | None) -> Config:
         policies=s.get("policies") or {},
         call_timeout_s=float(s.get("call_timeout_s", 120)),
         warm_start=int(s.get("warm_start", 5)),
+        memo_ttl_s=float(s.get("memo_ttl_s", 60)),
     )
     if s.get("project"):
         settings.project = str(s["project"])

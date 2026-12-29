@@ -139,9 +139,25 @@ def required_ids(rec: ToolRecord) -> list[str]:
     return [p for p in req if ID_PARAM.search(p.lower())]
 
 
-def _is_producer(rec: ToolRecord) -> bool:
+def names_a_read(rec: ToolRecord) -> bool:
+    """The tool's name starts with a read verb ("list_issues", "slack_get_history")."""
     toks = [w.lower() for w in split_identifier(rec.name).split()]
-    return any(t.startswith(PRODUCER_PREFIX) for t in toks[:2]) or rec.read_only is True
+    return any(t.startswith(PRODUCER_PREFIX) for t in toks[:2])
+
+
+def _is_producer(rec: ToolRecord) -> bool:
+    return names_a_read(rec) or rec.read_only is True
+
+
+def is_read_only(rec: ToolRecord) -> bool:
+    """Whether calling the tool only reads. The server's annotations decide when present
+    (``readOnlyHint``; a ``destructiveHint`` rules it out); otherwise the name's verb does."""
+    ann = rec.annotations or {}
+    if ann.get("destructiveHint") is True:
+        return False
+    if rec.read_only is not None:
+        return rec.read_only
+    return names_a_read(rec)
 
 
 _WORDS_CACHE: dict[tuple[int, int], frozenset[str]] = {}
