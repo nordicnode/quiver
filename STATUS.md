@@ -2,6 +2,39 @@
 
 Living report, updated as work lands. Newest first.
 
+## 2026-12-29: neutral branch (no default provider, capability detection, honest ToolBench)
+
+**Done**
+- **No default provider.** `quiver proxy` forwards only where you tell it: `--upstream`
+  (Anthropic format) and/or `--openai-upstream` (OpenAI format), from the flag, else
+  `QUIVER_UPSTREAM` / `QUIVER_OPENAI_UPSTREAM`, else the new `proxy:` section of `quiver.yaml`.
+  With neither it exits with a one-line example; a route with no upstream answers 404 in its
+  own error format.
+- **Capability detection replaces the host-name list** for `auto`. The first request to an
+  unknown Anthropic-format upstream and model runs natively and is checked: a 4xx that a
+  pinned retry of the same request does not reproduce means "rejects"; a call to a deferred
+  tool that no search loaded means "ignores"; a request with `tool_reference` blocks coming
+  back clean confirms native. Failures are answered in pinned mode before the client sees
+  anything (streams are buffered during the check). Results are kept per upstream and model,
+  in memory and in `~/.cache/quiver/upstreams.json` (`--capability-cache`), re-checked after
+  a week. `--mode` still forces a mode.
+- **README** reads as provider-neutral: generic placeholders in the quick start and a table
+  of upstream URLs checked against each provider's docs. Benchmark runs name the model as
+  the one tested with.
+- **ToolBench re-measured** with the fixed harness (parameters kept) on requests 1-200 and
+  201-400 (`toolret_eval.py --offset`, new). Keyword-only Quiver vs BM25, complete@5: 35.0 vs
+  34.0 and 28.0 vs 27.0; complete@10: 48.0 vs 45.0 and 39.5 vs 37.0. The old "+3.5 points at
+  5" claim is withdrawn; README now says outside single-search retrieval matches plain
+  keyword search.
+
+**Limits**
+- A native try that a fallback upstream served is credited to the primary upstream; a
+  rejection is only recorded when the primary itself refused.
+- An upstream that accepts `defer_loading` and `tool_reference` but quietly sends every tool to
+  the model anyway, and whose model never calls an unloaded tool, is recorded as native: the
+  answers are right, only the token savings are missing. Usage-based detection was left out
+  because token counts are not comparable across tokenizers.
+
 ## 2026-12-29: stream branch (live streaming in the proxy, CI)
 
 **Done**

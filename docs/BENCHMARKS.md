@@ -5,12 +5,13 @@ shell, Slack, Postgres, browser, calendar, Jira, Sentry, Docker), 66 tools, with
 modelled on the real servers, near-duplicates included. Small and synthetic: use it as a
 regression suite, not a leaderboard.
 
-## Agent benchmark: DeepSeek V4 Flash (blind set 3)
+## Agent benchmark (blind set 3)
 
 `python scripts/agent_eval.py --tasks blind3`, with the model set through `AGENT_BASE_URL`,
 `AGENT_MODEL` and `AGENT_API_KEY`. Blind set 3 was written before tuning. Tasks that need the
 shell server are left out (as in section 2 below), which leaves 28. Same model, same fake
-servers, three setups (defined in section 2). Raw rows: `evals/agent_blind3_deepseek.jsonl`.
+servers, three setups (defined in section 2). The model we tested with was DeepSeek V4 Flash;
+the script works with any OpenAI-compatible API. Raw rows: `evals/agent_blind3_deepseek.jsonl`.
 
 | Setup | Solved | Avg input tokens per task | Avg turns |
 |---|---|---|---|
@@ -25,8 +26,8 @@ than all tools and about 1.7x fewer than the search gateway, which also needed m
 ## Prompt cache in pinned mode (observation, not a benchmark)
 
 In pinned mode the tools array sent to the provider never changes during a conversation, so
-the provider's prompt cache keeps matching. In one observed DeepSeek session through the proxy,
-the provider's usage dashboard showed about 90 to 98% of each turn's input served from cache.
+the provider's prompt cache keeps matching. In one observed session through the proxy, with
+DeepSeek as the provider, its usage dashboard showed about 90 to 98% of each turn's input served from cache.
 This was read off the dashboard for one session, not measured in a controlled run. The
 offline stub benchmark (no real model) in [STATUS.md](../STATUS.md) is the controlled
 counterpart.
@@ -52,20 +53,57 @@ gateway sees one user's servers. TMDB, Spotify, UltraTool and APIGen were used a
 while fixing v0.3.1. **ToolBench was never looked at while tuning.** No LLM-written example
 requests are used here. "complete@k" means every labelled tool is in the top k.
 
+### ToolBench, held out (re-measured 2026-12-29)
+
+Keyword-only Quiver (`--dense none`) against plain BM25 on two disjoint slices of the same
+shuffled request list (seed 7): the first 200 requests, and the next 200, which were never
+looked at before this run. 13,862 tools. Both slices were run with the fixed harness:
+`to_record` used to drop ToolBench's `required_parameters` and `optional_parameters`, so tools
+were indexed with no arguments; earlier ToolBench numbers (36.5% vs 33.0% at 5 tools) came from
+that harness and are withdrawn.
+
+```bash
+python scripts/toolret_eval.py --data .cache/toolret --tasks toolbench --limit 200 --dense none
+python scripts/toolret_eval.py --data .cache/toolret --tasks toolbench --limit 200 --offset 200 --dense none
+```
+
+| Requests | Search | complete@5 | recall@5 | complete@10 | recall@10 |
+|---|---|---|---|---|---|
+| 1-200 (192 multi-tool) | Plain BM25 | 34.0% | 52.4% | 45.0% | 61.4% |
+| | Quiver, keyword | 35.0% | 52.8% | 48.0% | 63.0% |
+| 201-400 (196 multi-tool) | Plain BM25 | 27.0% | 46.8% | 37.0% | 54.9% |
+| | Quiver, keyword | 28.0% | 48.0% | 39.5% | 58.0% |
+
+At 5 tools Quiver leads by one point on each slice, which is two requests out of 200: read it
+as a tie. At 10 tools it leads by 3.0 and 2.5 points. The earlier claim of a 3.5-point lead at 5
+tools did not hold up: with the old harness it was already gone on requests 201-400 (27.5% vs
+28.0%), and with the fixed harness the lead is within noise on both slices. A separate check
+(not re-run here) on six other ToolRet sets that were never used for tuning found Quiver tied
+with or behind BM25 at 5 tools on five of them. So on outside single-search retrieval,
+Quiver's search currently matches plain keyword search; its gains show up in whole-task agent
+runs (the agent benchmark above), where planning, prerequisite closure and the stable prompt
+matter more than the rank of one search.
+
+Timing on this run: about 50 ms per request for BM25 and 420 to 440 ms for the Quiver planner,
+with both slices running at once on a 2-core sandbox (the Speed section below has the
+single-run figure).
+
+### Other ToolRet tasks
+
 | Task (tools) | Plain BM25 @5 | Quiver @5 | Plain BM25 @10 | Quiver @10 |
 |---|---|---|---|---|
-| **ToolBench (13,862), held out, keyword** | 33.0% | **36.5%** | 45.0% | **47.0%** |
-| TMDB (54), keyword | 24.1% | 48.1% | 33.3% | 57.4% |
-| Spotify (40), hybrid | 25.0% | 40.0% | 52.5% | 55.0% |
-| UltraTool (1,171), hybrid | 27.3% | 28.7% | 43.0% | 50.3% |
-| APIGen (3,605), keyword | 71.0% | 75.3% | 77.7% | 81.0% |
+| TMDB (54), keyword, dev set | 24.1% | 48.1% | 33.3% | 57.4% |
+| Spotify (40), hybrid, dev set | 25.0% | 40.0% | 52.5% | 55.0% |
+| UltraTool (1,171), hybrid, dev set | 27.3% | 28.7% | 43.0% | 50.3% |
+| APIGen (3,605), keyword, dev set | 71.0% | 75.3% | 77.7% | 81.0% |
 | TaskBench daily (40), keyword | 82.5% | 82.5% | 97.5% | 95.0% |
 
-Gains are largest when one request needs a chain of tools from one API (TMDB: "the keywords of
-the most popular movie" needs `movie_popular` and then `movie_{id}_keywords`, which
-prerequisite closure supplies). They are smallest on huge single-step catalogs. UltraTool
-exposed a real weakness in v0.3: long, wordy requests split into detail fragments that each
-claimed a slot (13.7% at 5 tools before the fix).
+TMDB, Spotify, UltraTool and APIGen were used to tune v0.3.1, so their gains are not evidence
+of generalisation. Gains are largest when one request needs a chain of tools from one API
+(TMDB: "the keywords of the most popular movie" needs `movie_popular` and then
+`movie_{id}_keywords`, which prerequisite closure supplies). They are smallest on huge
+single-step catalogs. UltraTool exposed a real weakness in v0.3: long, wordy requests split
+into detail fragments that each claimed a slot (13.7% at 5 tools before the fix).
 
 ## Speed
 

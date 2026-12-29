@@ -14,9 +14,9 @@ description to the model's prompt, so a large setup makes each request bigger, c
 and gives the model more chances to pick the wrong tool. Quiver works out which few tools the
 whole task needs, loads only those, and keeps long tool results short.
 
-It works as an MCP server for apps like Claude Desktop and Cursor, and as a model proxy for
-models that have no tool search of their own, such as DeepSeek or a model running on your
-machine.
+It works as an MCP server for apps like Claude Desktop and Cursor, and as a model proxy in
+front of whatever model API your app already uses: hosted or on your own machine, in the
+OpenAI or the Anthropic format. It is not tied to any model or provider.
 
 ## Quick start
 
@@ -64,40 +64,63 @@ Use full paths here. If the app cannot find `quiver`, give the full path to the 
 
 The proxy sits between your agent app and the model API. Your app keeps sending all of its
 tools; Quiver holds most of them back and gives the model a search tool, which Quiver answers
-itself. It speaks both the Anthropic format (`/v1/messages`) and the OpenAI format
-(`/v1/chat/completions`), and sends requests to DeepSeek unless you say otherwise.
+itself. It works with any model API that speaks the OpenAI chat completions format
+(`/v1/chat/completions`, which most providers and local servers offer) or the Anthropic
+messages format (`/v1/messages`). There is no default: you tell it where to send requests.
 
 ```bash
-quiver proxy --port 8787
+quiver proxy --openai-upstream https://api.your-provider.com/v1
 ```
 
-Point your app at it and keep using your DeepSeek key. Quiver passes the key through.
+Point your app at Quiver instead of the provider and keep using your own key. Quiver passes
+it through.
 
 ```bash
-# Apps that use the Anthropic format, such as Claude Code
-export ANTHROPIC_BASE_URL=http://127.0.0.1:8787
-export ANTHROPIC_AUTH_TOKEN=$DEEPSEEK_API_KEY
-
-# Apps that use the OpenAI format
 export OPENAI_BASE_URL=http://127.0.0.1:8787/v1
-export OPENAI_API_KEY=$DEEPSEEK_API_KEY
+export OPENAI_API_KEY=$YOUR_PROVIDER_KEY
 ```
 
-For a local model with an OpenAI-compatible server (Ollama in this example):
+For apps that use the Anthropic format, such as Claude Code, give an Anthropic-format
+upstream with `--upstream` (on its own or together with `--openai-upstream`):
 
 ```bash
-quiver proxy --openai-upstream http://localhost:11434/v1
+quiver proxy --upstream https://api.your-provider.com
+export ANTHROPIC_BASE_URL=http://127.0.0.1:8787
+export ANTHROPIC_AUTH_TOKEN=$YOUR_PROVIDER_KEY
 ```
+
+Some upstreams, taken from each provider's own docs. Local servers are shown on their default
+port; use the one you started yours on.
+
+| Provider | Upstream |
+|---|---|
+| OpenAI | `--openai-upstream https://api.openai.com/v1` |
+| Anthropic | `--upstream https://api.anthropic.com` |
+| OpenRouter | `--openai-upstream https://openrouter.ai/api/v1` |
+| Groq | `--openai-upstream https://api.groq.com/openai/v1` |
+| Together AI | `--openai-upstream https://api.together.ai/v1` |
+| Mistral | `--openai-upstream https://api.mistral.ai/v1` |
+| DeepSeek | `--openai-upstream https://api.deepseek.com` or `--upstream https://api.deepseek.com/anthropic` |
+| Ollama (local) | `--openai-upstream http://localhost:11434/v1` |
+| LM Studio (local) | `--openai-upstream http://localhost:1234/v1` |
+| llama.cpp server (local) | `--openai-upstream http://localhost:9931/v1` |
+| vLLM (local) | `--openai-upstream http://localhost:8000/v1` |
+
+The upstream can also come from `QUIVER_OPENAI_UPSTREAM` / `QUIVER_UPSTREAM` or the `proxy:`
+section of `quiver.yaml`.
 
 The proxy has three ways to add the tools it finds (`--mode`):
 
 | Mode | What it does | When it is used |
 |---|---|---|
-| `native` | Uses the provider's own deferred tool loading | DeepSeek and Anthropic, Anthropic format |
+| `native` | Uses the provider's own deferred tool loading | Anthropic-format upstreams that support it |
 | `pinned` | Keeps the tool list fixed and runs found tools through one dispatcher tool, so the provider's prompt cache keeps working | Everything else, and always for the OpenAI format |
 | `inline` | Adds found tools to the tool list | Only when you ask for it; each addition invalidates the prompt cache |
 
-The default, `auto`, picks between `native` and `pinned` for you.
+The default, `auto`, finds out which one fits: on the first request to an Anthropic-format
+upstream it tries `native`, and if the upstream rejects or ignores deferred loading it answers
+that same request with `pinned` instead, without your app noticing. It remembers the answer
+for that upstream and model.
 
 The proxy also deals with unreliable providers. It caps output length when the app sets no
 limit, cuts off a reply that starts repeating itself, retries failed requests with backoff
@@ -126,8 +149,9 @@ The details are in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 All numbers below were measured on this repo's benchmarks. The task sets are small, so read
 them as a guide, not a leaderboard. Full tables and method: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
-**Real agents, 28 unseen tasks, DeepSeek V4 Flash.** A model worked through 28 multi-step
-tasks, written before any tuning, against a set of fake tool servers. We count a task as
+**Real agents, 28 unseen tasks.** A model worked through 28 multi-step tasks, written before
+any tuning, against a set of fake tool servers. The model we tested with was DeepSeek V4
+Flash. We count a task as
 solved when the model called every tool it needed.
 
 <p align="center">
@@ -157,21 +181,26 @@ token count: Quiver used about 3.3 times fewer input tokens than loading every t
 Quiver always used far fewer tokens than loading every tool. Against a plain search gateway
 the picture is mixed: with Nemotron, search solved one more task and used fewer tokens.
 
-**Finding the right tools on an outside benchmark.** ToolRet's ToolBench set has 200 requests
-over 13,862 tools, written by other people, and Quiver was never tuned on it. The table shows
-how often every tool a request needs was among the top 5 or top 10 results.
+**Finding the right tools on an outside benchmark.** ToolRet's ToolBench set has requests over
+13,862 tools, written by other people, and Quiver was never tuned on it. We checked two
+separate slices of 200 requests each, with Quiver's keyword search only (no embedding model).
+The table shows how often every tool a request needs was among the top 5 or top 10 results.
 
-| Search | All needed tools in top 5 | All needed tools in top 10 |
-|---|---|---|
-| Quiver | 36.5% | 47.0% |
-| Plain keyword search (BM25) | 33.0% | 45.0% |
+| Search | Top 5, requests 1-200 | Top 5, requests 201-400 | Top 10, requests 1-200 | Top 10, requests 201-400 |
+|---|---|---|---|---|
+| Quiver | 35.0% | 28.0% | 48.0% | 39.5% |
+| Plain keyword search (BM25) | 34.0% | 27.0% | 45.0% | 37.0% |
 
-Results on other outside sets, some better and some even, are in
-[docs/BENCHMARKS.md](docs/BENCHMARKS.md#outside-benchmark-toolret).
+At 5 tools the gap is one point, two requests out of 200, so on this outside set Quiver's
+search currently does about as well as plain keyword search; at 10 tools it is a few points
+ahead. A separate check on six other ToolRet sets that were never used for tuning found Quiver
+tied with or behind BM25 at 5 tools on five of them. Quiver's gain shows up in whole tasks
+run by an agent, as the same success rate with far fewer input tokens (above), not as a
+better single search. Details: [docs/BENCHMARKS.md](docs/BENCHMARKS.md#outside-benchmark-toolret).
 
 **Prompt caching.** In pinned mode the tool list never changes during a conversation, so the
-provider's prompt cache keeps working. In one DeepSeek session we watched, about 90 to 98% of
-each turn's input was served from cache. That figure comes from the provider's dashboard for
+provider's prompt cache keeps working. In one session we watched, with DeepSeek as the
+provider, about 90 to 98% of each turn's input was served from cache. That figure comes from the provider's dashboard for
 a single session, not from a controlled benchmark.
 
 To reproduce:
@@ -179,6 +208,7 @@ To reproduce:
 ```bash
 python scripts/agent_eval.py --tasks blind3     # agent runs; set AGENT_BASE_URL, AGENT_MODEL, AGENT_API_KEY
 python scripts/toolret_eval.py --data .cache/toolret --tasks toolbench --limit 200 --dense none
+python scripts/toolret_eval.py --data .cache/toolret --tasks toolbench --limit 200 --offset 200 --dense none
 quiver eval                                     # built-in tool-finding benchmark
 ```
 
@@ -200,6 +230,9 @@ setting, environment variable and proxy flag is listed in
 - The proxy only manages the tools your app sends, and only steps in when a request has 12 or
   more tools.
 - Fallback providers must use the same format (Anthropic or OpenAI) as the request.
+- In `auto` mode, while Quiver checks whether a new Anthropic-format upstream supports native
+  loading, an upstream that does not support it costs extra upstream calls once, and a streamed reply
+  to that first request arrives all at once instead of word by word.
 - In pinned mode, the proxy keeps its record of each conversation in memory. After a restart,
   each conversation misses the cache once.
 - `quiver expand` uses a free shared model by default, which may log what it receives. It only
