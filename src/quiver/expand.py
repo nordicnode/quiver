@@ -65,16 +65,22 @@ class Expander:
         self.key = api_key if api_key is not None else os.environ.get("QUIVER_LLM_API_KEY", "")
         self.per_tool = per_tool
         self.batch = batch
-        self.cache: dict[str, list[str]] = {}
-        if cache_path.exists():
-            try:
-                self.cache = json.loads(cache_path.read_text())
-            except ValueError:
-                self.cache = {}
+        from quiver.statefile import read_json
+
+        cache = read_json(cache_path, {})
+        self.cache: dict[str, list[str]] = cache if isinstance(cache, dict) else {}
+        self._sets: dict[str, list[str]] = {}
+        self._deletes: set[str] = set()
 
     def _save(self) -> None:
-        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-        self.cache_path.write_text(json.dumps(self.cache, indent=1))
+        """Merge this run's new and dropped examples into the file under its lock, so two
+        runs (or a run and another process) never drop each other's entries."""
+        from quiver.statefile import merge_keys, update_json
+
+        sets, deletes = dict(self._sets), set(self._deletes)
+        self.cache = update_json(self.cache_path, lambda disk: merge_keys(disk, sets, deletes), {}, indent=1)
+        self._sets.clear()
+        self._deletes.clear()
 
     def _chat(self, prompt: str) -> str:
         body = {"model": self.model, "messages": [{"role": "user", "content": prompt}], "temperature": 0.7}
@@ -151,7 +157,11 @@ class Expander:
                     key = self.key_for(r)
                     for stale in [k for k in self.cache if k.startswith(f"{r.qualified}:") and k != key]:
                         del self.cache[stale]  # examples written for an older description
+                        self._deletes.add(stale)
+                        self._sets.pop(stale, None)
                     self.cache[key] = ex[: self.per_tool]
+                    self._sets[key] = self.cache[key]
+                    self._deletes.discard(key)
                     done += 1
             self._save()
             if progress:

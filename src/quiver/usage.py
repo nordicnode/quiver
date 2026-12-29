@@ -51,7 +51,9 @@ class UsageStore:
     def __init__(self, path: Path | str = ":memory:", project: str = "") -> None:
         self.project = project
         if path != ":memory:":
-            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            from quiver.statefile import private_file
+
+            private_file(path)  # 0600 in a 0700 dir; SQLite gives its journal the same mode
         self._db = sqlite3.connect(str(path), check_same_thread=False)
         self._db.executescript(SCHEMA)
         cols = {r[1] for r in self._db.execute("PRAGMA table_info(calls)")}

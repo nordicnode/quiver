@@ -16,7 +16,7 @@ import logging
 from pathlib import Path
 
 from quiver.catalog import ToolRecord
-from quiver.retrieval.dense import doc_text
+from quiver.retrieval.dense import _save_vectors, doc_text
 
 log = logging.getLogger(__name__)
 
@@ -51,8 +51,7 @@ class SparseIndex:
             for r, e in zip(todo, self._model.embed([doc_text(r) for r in todo], batch_size=8), strict=True):
                 cache[keyf(r)] = [e.indices.tolist(), [round(float(v), 4) for v in e.values]]
             if self.cache_path:
-                self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-                self.cache_path.write_text(json.dumps(cache))
+                _save_vectors(self.cache_path, cache)
         self._keys = [r.qualified for r in records]
         self._postings = {}
         for i, r in enumerate(records):
