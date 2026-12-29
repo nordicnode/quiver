@@ -80,14 +80,16 @@ def to_record(server: str, tool_id: str, doc: str) -> ToolRecord:
     return rec
 
 
-def load(data: Path, task: str, limit: int, seed: int):
+def load(data: Path, task: str, limit: int, seed: int, offset: int = 0):
     tools: dict[str, str] = {}
     for f in glob.glob(str(data / "tools_*.parquet")):
         for r in pq.read_table(f).to_pylist():
             tools[r["id"]] = r["documentation"]
     rows = pq.read_table(data / f"q_{task}.parquet").to_pylist()
     random.Random(seed).shuffle(rows)
-    rows = rows[:limit]
+    # Same shuffle for every offset, so --offset 200 --limit 200 is the next 200 requests after
+    # the first 200: a fresh slice for checking a result found on the first.
+    rows = rows[offset:offset + limit]
     queries = [(r["query"], [lab["id"] for lab in json.loads(r["labels"])]) for r in rows]
     prefixes = {prefix(i) for _, ids in queries for i in ids}
     recs, seen = [], set()
@@ -116,6 +118,7 @@ def main() -> None:
     ap.add_argument("--tasks", default="restgpt-tmdb,restgpt-spotify,taskbench-daily,ultratool")
     ap.add_argument("-k", default="5,10")
     ap.add_argument("--limit", type=int, default=300)
+    ap.add_argument("--offset", type=int, default=0, help="skip this many (shuffled) requests first")
     ap.add_argument("--dense", default=os.environ.get("QUIVER_DENSE_MODEL") or "snowflake/snowflake-arctic-embed-m",
                     help="fastembed model or exported model directory; 'none' for keyword-only")
     ap.add_argument("--max-dense-tools", type=int, default=4000)
@@ -124,7 +127,7 @@ def main() -> None:
     args = ap.parse_args()
     ks = [int(k) for k in args.k.split(",")]
     for task in args.tasks.split(","):
-        recs, queries = load(Path(args.data), task, args.limit, args.seed)
+        recs, queries = load(Path(args.data), task, args.limit, args.seed, args.offset)
         cat = Catalog()
         for r in recs:
             cat.add(r)
@@ -158,7 +161,8 @@ def main() -> None:
             print(f"  (sparse-encoded {len(recs)} tools in {time.time() - t0:.0f}s)", file=sys.stderr)
             setups.append(("quiver keyword + learned sparse", Planner(cat, sp)))
         multi = sum(len(n) > 1 for _, n in queries)
-        print(f"\n{task}: {len(queries)} requests ({multi} multi-tool), {len(recs)} tools")
+        span = f"requests {args.offset}-{args.offset + len(queries)}" if args.offset else f"{len(queries)} requests"
+        print(f"\n{task}: {span} ({multi} multi-tool), {len(recs)} tools")
         for label, planner in setups:
             cells = []
             t0 = time.time()

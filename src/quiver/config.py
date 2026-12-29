@@ -91,9 +91,19 @@ class Settings:
 
 
 @dataclass
+class ProxyConfig:
+    """``quiver proxy`` settings. There is no default upstream: the model API is yours to name."""
+
+    upstream: str | None = None  # Anthropic-format base URL, served at /v1/messages
+    openai_upstream: str | None = None  # OpenAI-format base URL, served at /v1/chat/completions
+    mode: str | None = None  # auto | native | pinned | inline
+
+
+@dataclass
 class Config:
     servers: list[ServerConfig] = field(default_factory=list)
     settings: Settings = field(default_factory=Settings)
+    proxy: ProxyConfig = field(default_factory=ProxyConfig)
 
 
 def load_config(path: str | Path | None) -> Config:
@@ -140,4 +150,10 @@ def load_config(path: str | Path | None) -> Config:
         settings.data_dir = Path(s["data_dir"]).expanduser()
     if settings.expose not in ("loadout", "meta", "all"):
         raise ValueError("settings.expose must be loadout, meta or all")
-    return Config(servers=servers, settings=settings)
+    px = raw.get("proxy") or {}
+    unknown = set(px) - {"upstream", "openai_upstream", "mode"}
+    if unknown:
+        raise ValueError(f"unknown proxy setting(s): {', '.join(sorted(unknown))}")
+    proxy = ProxyConfig(upstream=px.get("upstream") or None, openai_upstream=px.get("openai_upstream") or None,
+                        mode=px.get("mode") or None)
+    return Config(servers=servers, settings=settings, proxy=proxy)

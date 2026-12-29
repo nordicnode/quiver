@@ -8,8 +8,9 @@ answers itself with the Quiver planner. The client never sees the search turns.
 
 Three ways to load what the search found (``mode``):
 
-* ``native``: tools are marked ``defer_loading`` and loaded with ``tool_reference`` blocks
-  (Anthropic, DeepSeek's Anthropic format). The provider keeps the prompt cache valid.
+* ``native``: tools are marked ``defer_loading`` and loaded with ``tool_reference`` blocks,
+  for Anthropic-format upstreams that support deferred loading. The provider keeps the
+  prompt cache valid.
 * ``pinned``: the tools array never changes. Found tools arrive as text in the message stream
   and run through a dispatcher, ``quiver_call``, which the proxy turns back into the real tool
   call for the client (see ``quiver.pinned``). For every endpoint without deferred loading,
@@ -17,13 +18,21 @@ Three ways to load what the search found (``mode``):
 * ``inline``: found tools are appended to the tools array. Kept as an explicit option; it
   costs a full prompt-cache rewrite on every load.
 
-``auto`` picks native for Anthropic-format upstreams known to support ``defer_loading`` and
-pinned everywhere else. Tools the proxy sends are serialised canonically (sorted keys, core
-tools sorted by name), so equal catalogs give equal prefixes across sessions. In native mode
-the proxy also places Anthropic cache breakpoints (``cache_breakpoints``).
+``auto`` finds out per upstream and model whether native works: until it is known, an
+Anthropic-format request is tried natively and checked (see :class:`_NativeCheck`); if the
+upstream rejects or ignores deferred loading, the same request is answered in pinned mode
+instead and the result is remembered (:class:`CapabilityCache`). The client never sees the
+failed try. Tools the proxy sends are serialised canonically (sorted keys, core tools sorted
+by name), so equal catalogs give equal prefixes across sessions. In native mode the proxy
+also places Anthropic cache breakpoints (``cache_breakpoints``).
 
-Run: ``quiver proxy --port 8787`` then set ``ANTHROPIC_BASE_URL=http://127.0.0.1:8787`` (or
-``OPENAI_BASE_URL=http://127.0.0.1:8787/v1``).
+There is no default upstream: give the Anthropic-format one (``upstream``), the
+OpenAI-format one (``openai_upstream``), or both. A request in a format with no upstream gets
+a 404 in that format.
+
+Run: ``quiver proxy --openai-upstream https://api.your-provider.com/v1`` then set
+``OPENAI_BASE_URL=http://127.0.0.1:8787/v1`` (or ``quiver proxy --upstream URL`` and
+``ANTHROPIC_BASE_URL=http://127.0.0.1:8787``).
 """
 
 from __future__ import annotations
@@ -34,8 +43,11 @@ import copy
 import json
 import logging
 import os
+import tempfile
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from quiver.catalog import SEP, Catalog, ToolRecord
@@ -59,13 +71,15 @@ from quiver.pinned import (
 from quiver.planner import Planner
 from quiver.resilience import ResilienceConfig, Upstream, UpstreamError, UpstreamRouter, UpstreamSpec
 from quiver.retrieval.hybrid import HybridRetriever
-from quiver.streaming import AnthropicRelay, OpenAIRelay, Relay, message_events, sse_text
+from quiver.streaming import AnthropicRelay, Emit, OpenAIRelay, Relay, message_events, sse_text
 
 log = logging.getLogger(__name__)
 
 MAX_SEARCH_ROUNDS = 4
-DEFAULT_UPSTREAM = "https://api.deepseek.com/anthropic"
-DEFAULT_OPENAI_UPSTREAM = "https://api.deepseek.com"
+UPSTREAM_ENV = {"anthropic": "QUIVER_UPSTREAM", "openai": "QUIVER_OPENAI_UPSTREAM"}
+UPSTREAM_FLAG = {"anthropic": "--upstream", "openai": "--openai-upstream"}
+FORMAT_NAME = {"anthropic": "Anthropic-format", "openai": "OpenAI-format"}
+CAPABILITY_TTL_S = 7 * 24 * 3600  # re-check a remembered upstream capability after a week
 MODES = ("auto", "native", "pinned", "inline")
 MAX_BREAKPOINTS = 4  # Anthropic's limit per request
 NO_TOOLS = "I could not find the right tools for this request."
@@ -251,6 +265,109 @@ def _fix_call_id(raw: dict[str, Any], seen: set[str], prefix: str, rnd: int, i: 
     seen.add(raw["id"])
 
 
+def default_capability_cache() -> Path:
+    """Where ``quiver proxy`` remembers which upstreams support deferred loading."""
+    base = os.environ.get("XDG_CACHE_HOME") or "~/.cache"
+    return Path(base).expanduser() / "quiver" / "upstreams.json"
+
+
+class CapabilityCache:
+    """Whether an upstream (and model) honours deferred loading, as found by trying it.
+
+    Kept in memory and, when ``path`` is given, in a small JSON file so the next run does not
+    have to find out again. Entries older than ``ttl_s`` are tried again: providers add
+    features. A file that cannot be read or written is ignored (logged), never fatal.
+    """
+
+    def __init__(self, path: str | Path | None = None, ttl_s: float = CAPABILITY_TTL_S, clock=time.time) -> None:
+        self.path = Path(path).expanduser() if path else None
+        self.ttl_s = ttl_s
+        self.clock = clock
+        self._entries: dict[str, dict[str, Any]] = {}
+        if self.path and self.path.exists():
+            try:
+                data = json.loads(self.path.read_text())
+                self._entries = {k: v for k, v in data.items()
+                                 if isinstance(v, dict) and isinstance(v.get("native"), bool)}
+            except (OSError, ValueError, AttributeError) as e:
+                log.warning("ignoring unreadable capability cache %s: %s", self.path, e)
+
+    @staticmethod
+    def key(upstream: str, model: Any) -> str:
+        return f"{upstream} {model or ''}".strip()
+
+    def get(self, upstream: str, model: Any) -> bool | None:
+        """True: native works; False: it does not; None: not known (yet, or any more)."""
+        e = self._entries.get(self.key(upstream, model))
+        if e is None or self.clock() - float(e.get("checked", 0)) > self.ttl_s:
+            return None
+        return e["native"]
+
+    def put(self, upstream: str, model: Any, native: bool, why: str) -> None:
+        k = self.key(upstream, model)
+        log.info("upstream %s: deferred loading %s (%s)", k, "works" if native else "unsupported", why)
+        self._entries[k] = {"native": native, "checked": self.clock(), "why": why}
+        if self.path:
+            self._save()
+
+    def _save(self) -> None:
+        assert self.path is not None
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".upstreams.")
+            with os.fdopen(fd, "w") as f:
+                json.dump(self._entries, f, indent=1, sort_keys=True)
+            os.replace(tmp, self.path)
+        except OSError as e:
+            log.warning("could not write capability cache %s: %s", self.path, e)
+
+
+class NativeUnsupported(Exception):
+    """The upstream did not honour deferred loading for this request."""
+
+
+class _NativeCheck:
+    """Watches one native-mode request for proof either way that the upstream honours
+    ``defer_loading`` and ``tool_reference``.
+
+    * Unsupported: the model calls a deferred tool that no search loaded. Its schema reached
+      the model, so the upstream ignored ``defer_loading`` (raised from :meth:`calls`). An
+      upstream that rejects the fields answers with a 4xx instead, which the proxy tells
+      apart from a fault in the request itself by answering the same request in pinned mode.
+    * Supported: a request carrying ``tool_reference`` blocks came back, and nothing it
+      called was a tool that was never loaded (``confirmed``).
+    """
+
+    def __init__(self) -> None:
+        self.deferred: set[str] = set()
+        self.loaded: set[str] = set()
+        self.referenced = False  # the request in flight carries tool_reference blocks
+        self.confirmed = False
+
+    def calls(self, names: list[str]) -> None:
+        """The tools one upstream answer called."""
+        unseen = sorted(n for n in names if n in self.deferred and n not in self.loaded)
+        if unseen:
+            raise NativeUnsupported(f"called deferred tool {unseen[0]!r} that no search loaded")
+        if self.referenced:
+            self.confirmed = True
+
+    def next_request(self, work: dict[str, Any]) -> None:
+        """The proxy is about to send ``work``: note what is deferred and what its search
+        answers load."""
+        self.deferred = {t.get("name") for t in work.get("tools") or [] if t.get("defer_loading")}
+        refs = {c.get("tool_name") for m in work.get("messages") or [] if isinstance(m.get("content"), list)
+                for b in m["content"] if isinstance(b, dict) and b.get("type") == "tool_result"
+                for c in (b.get("content") if isinstance(b.get("content"), list) else [])
+                if isinstance(c, dict) and c.get("type") == "tool_reference"}
+        refs.discard(None)
+        # A tool the conversation already called is in the model's context through the history.
+        used = {b.get("name") for m in work.get("messages") or [] if isinstance(m.get("content"), list)
+                for b in m["content"] if isinstance(b, dict) and b.get("type") == "tool_use"}
+        self.loaded |= refs | used
+        self.referenced = bool(refs)
+
+
 class LoadoutProxy:
     def __init__(
         self,
@@ -268,10 +385,12 @@ class LoadoutProxy:
         ledger_size: int = 20_000,
         resilience: ResilienceConfig | None = None,
         http=None,
+        capabilities: CapabilityCache | None = None,
     ) -> None:
-        self.upstream = (upstream or os.environ.get("QUIVER_UPSTREAM", DEFAULT_UPSTREAM)).rstrip("/")
-        self.openai_upstream = (openai_upstream or os.environ.get("QUIVER_OPENAI_UPSTREAM", DEFAULT_OPENAI_UPSTREAM)
-                                ).rstrip("/")
+        # No default provider: an upstream is given here or in the environment, or that wire
+        # format is not served.
+        self.upstream = (upstream or os.environ.get(UPSTREAM_ENV["anthropic"]) or "").rstrip("/")
+        self.openai_upstream = (openai_upstream or os.environ.get(UPSTREAM_ENV["openai"]) or "").rstrip("/")
         self.api_key = api_key if api_key is not None else os.environ.get("QUIVER_UPSTREAM_KEY", "")
         self.core = set(core or [])
         self.max_tools = max_tools
@@ -282,11 +401,12 @@ class LoadoutProxy:
         self.stats: dict[str, Any] = {
             "requests": 0, "searches": 0, "deferred_tools": 0, "healed_calls": 0, "breakpoints_added": 0,
             "upstream_requests": 0, "input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0,
+            "native_probes": 0, "native_fallbacks": 0,
         }
         if mode not in MODES:
             raise ValueError(f"mode must be one of {', '.join(MODES)}")
         self.mode_setting = mode
-        self.mode = self.mode_for("anthropic")
+        self.capabilities = capabilities or CapabilityCache()
         self._loaded: dict[str, list[str]] = {}  # inline: conversation key -> loaded tool names, in order
         self.ledger = Ledger(ledger_size)  # pinned: what the upstream saw, per assistant message
         self.resilience = resilience or ResilienceConfig()
@@ -295,11 +415,27 @@ class LoadoutProxy:
         for k in ("retries", "aborts", "breaker_trips", "fallbacks", "timeouts", "upstream_errors", "queued"):
             self.stats[k] = 0
 
+    def upstream_for(self, shape: str) -> str:
+        """The primary upstream URL for a wire shape ("anthropic" or "openai"); "" if none."""
+        return self.upstream if shape == "anthropic" else self.openai_upstream
+
+    def serves(self, shape: str) -> bool:
+        return bool(self.transport or self.upstream_for(shape))
+
+    def _require(self, shape: str) -> None:
+        """Refuse a request in a wire format this proxy has no upstream for, in that format."""
+        if self.serves(shape):
+            return
+        msg = (f"This Quiver proxy has no {FORMAT_NAME[shape]} upstream. Start it with "
+               f"{UPSTREAM_FLAG[shape]} URL (or set {UPSTREAM_ENV[shape]}).")
+        body = ({"type": "error", "error": {"type": "not_found_error", "message": msg}} if shape == "anthropic"
+                else {"error": {"type": "invalid_request_error", "code": "no_upstream", "message": msg}})
+        raise UpstreamError("client", msg, 404, body, upstream="quiver")
+
     def router(self, shape: str) -> UpstreamRouter:
         """Primary upstream for a wire shape, then the configured fallbacks of that shape."""
         if shape not in self._routers:
-            primary = UpstreamSpec(self.upstream if shape == "anthropic" else self.openai_upstream, shape,
-                                   api_key=self.api_key or None)
+            primary = UpstreamSpec(self.upstream_for(shape), shape, api_key=self.api_key or None)
             specs = [primary] + [f for f in self.resilience.fallbacks if f.shape == shape]
             self._routers[shape] = UpstreamRouter(
                 [Upstream(sp, self.resilience, self._http, self.stats) for sp in specs], self.stats)
@@ -312,8 +448,15 @@ class LoadoutProxy:
             return body
         return {**body, "max_tokens": self.resilience.default_max_tokens}
 
-    def mode_for(self, shape: str) -> str:
-        """The loading mode for a client wire shape ("anthropic" or "openai")."""
+    @property
+    def mode(self) -> str:
+        """The loading mode for ``/v1/messages`` as far as it is known (see :meth:`mode_for`)."""
+        return self.mode_for("anthropic")
+
+    def mode_for(self, shape: str, model: Any = None) -> str:
+        """The loading mode for a client wire shape ("anthropic" or "openai") and model:
+        native, pinned or inline, or "auto" while it is not known whether the upstream
+        supports deferred loading (the next request finds out)."""
         if shape == "openai":
             # Chat Completions has no deferred loading on any provider, and inline would
             # rewrite the prompt cache on every load: pinned is the only cache-safe choice.
@@ -322,7 +465,11 @@ class LoadoutProxy:
             return "pinned"
         if self.mode_setting != "auto":
             return self.mode_setting
-        return "native" if ("deepseek" in self.upstream or "anthropic.com" in self.upstream) else "pinned"
+        known = self.capabilities.get(self.upstream, model)
+        return "auto" if known is None else "native" if known else "pinned"
+
+    def _learned(self, model: Any, native: bool, why: str) -> None:
+        self.capabilities.put(self.upstream, model, native, why)
 
     # ---------------------------------------------------------------- native
 
@@ -445,20 +592,66 @@ class LoadoutProxy:
     async def messages(self, body: dict[str, Any], headers: dict[str, str] | None = None) -> dict[str, Any]:
         """Anthropic ``/v1/messages``."""
         headers = headers or {}
+        self._require("anthropic")
         self.stats["requests"] += 1
         tools = body.get("tools") or []
         small = len(tools) < self.defer_threshold or any(t.get("name") in INTERNAL for t in tools)
         if small:
             return await self._send(body, headers)
-        if self.mode == "pinned":
+        mode = self.mode_for("anthropic", body.get("model"))
+        if mode == "pinned":
             return await self._pinned(AnthropicShape(), body, headers)
-        if self.mode == "inline":
+        if mode == "inline":
             return await self._messages_inline(body, headers)
+        if mode == "auto":
+            return await self._probe(body, headers)
+        return await self._native(body, headers)
+
+    async def _probe(self, body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+        """Auto mode on an upstream not known yet: answer natively while checking that the
+        upstream honours deferred loading; if it does not, answer the same request in pinned
+        mode. Either way the outcome is remembered, and the client sees one normal answer."""
+        model = body.get("model")
+        self.stats["native_probes"] += 1
+        check = _NativeCheck()
+        try:
+            resp = await self._native(body, headers, check)
+        except NativeUnsupported as e:
+            self._learned(model, False, str(e))
+            return await self._pinned_instead(body, headers)
+        except UpstreamError as e:
+            if not self._maybe_unsupported(e):
+                raise
+            # Rejected. Deferred loading is the likely cause, but the request itself may be at
+            # fault (a bad key or model): only a pinned answer to the same request tells.
+            resp = await self._pinned_instead(body, headers)
+            self._learned(model, False, f"rejected the request with HTTP {e.status}: {e.message[:200]}")
+            return resp
+        if check.confirmed:
+            self._learned(model, True, "a tool_reference round trip worked")
+        return resp
+
+    def _maybe_unsupported(self, e: UpstreamError) -> bool:
+        """A native-mode failure that may mean the primary upstream cannot do deferred loading:
+        it refused the request as invalid (not a rate limit, outage or timeout) before any of
+        the answer reached the client."""
+        return e.kind == "client" and not e.delivered and e.upstream in ("", self.upstream)
+
+    async def _pinned_instead(self, body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+        self.stats["native_fallbacks"] += 1
+        return await self._pinned(AnthropicShape(), body, headers)
+
+    async def _native(self, body: dict[str, Any], headers: dict[str, str],
+                      check: _NativeCheck | None = None) -> dict[str, Any]:
         work = self.rewrite(body)
         resp: dict[str, Any] = {}
         for _ in range(MAX_SEARCH_ROUNDS + 1):
+            if check:
+                check.next_request(work)
             resp = await self._send(work, headers)
             content = resp.get("content") or []
+            if check:
+                check.calls([b.get("name") for b in content if b.get("type") == "tool_use"])
             searches = [b for b in content if b.get("type") == "tool_use" and b.get("name") == SEARCH_TOOL]
             if not searches:
                 return resp
@@ -483,6 +676,7 @@ class LoadoutProxy:
     async def chat_completions(self, body: dict[str, Any], headers: dict[str, str] | None = None) -> dict[str, Any]:
         """OpenAI ``/v1/chat/completions`` (always pinned: see ``mode_for``)."""
         headers = headers or {}
+        self._require("openai")
         self.stats["requests"] += 1
         shape = OpenAIShape()
         tools = shape.tools(body)
@@ -678,21 +872,69 @@ class LoadoutProxy:
         A request that fails before anything reached the client raises its
         :class:`UpstreamError` from the first iteration, so it can still get a proper HTTP
         error; after that, a failure ends the stream with an ``error`` event."""
-        return _pump(lambda emit: self._stream(AnthropicShape(), AnthropicRelay(emit), body, headers or {}))
+        return _pump(lambda emit: self._stream(AnthropicShape(), AnthropicRelay, emit, body, headers or {}))
 
     def stream_chat_completions(self, body: dict[str, Any], headers: dict[str, str] | None = None
                                 ) -> AsyncIterator[str]:
         """OpenAI ``/v1/chat/completions`` with ``stream: true`` (see :meth:`stream_messages`)."""
         usage = bool((body.get("stream_options") or {}).get("include_usage"))
-        return _pump(lambda emit: self._stream(OpenAIShape(), OpenAIRelay(emit, usage), body, headers or {}))
+        return _pump(lambda emit: self._stream(OpenAIShape(), lambda e: OpenAIRelay(e, usage), emit, body,
+                                               headers or {}))
 
-    async def _stream(self, shape: Shape, relay: Relay, body: dict[str, Any], headers: dict[str, str]) -> None:
+    async def _stream(self, shape: Shape, make_relay: Callable[[Emit], Relay], emit: Emit, body: dict[str, Any],
+                      headers: dict[str, str]) -> None:
+        self._require(shape.name)
         self.stats["requests"] += 1
         defs = shape.tools(body)
         small = len(defs) < self.defer_threshold or any(d.name in INTERNAL for d in defs)
-        mode = self.mode_for(shape.name)
+        mode = "pass" if small else self.mode_for(shape.name, body.get("model"))
+        if mode == "auto":
+            await self._stream_probe(shape, make_relay, emit, body, headers)
+        else:
+            await self._stream_mode(shape, make_relay(emit), body, headers, mode)
+
+    async def _stream_probe(self, shape: Shape, make_relay: Callable[[Emit], Relay], emit: Emit,
+                            body: dict[str, Any], headers: dict[str, str]) -> None:
+        """:meth:`_probe` for a streamed request. The native try is relayed into a buffer, not
+        to the client: the client gets it once the upstream has proved it honours deferred
+        loading (or the request ended without needing to), and otherwise gets the pinned
+        answer, streamed live. The upstream's capability is then known, so later requests
+        stream live from the start."""
+        model = body.get("model")
+        self.stats["native_probes"] += 1
+        held: list[str] = []
+
+        async def hold(text: str) -> None:
+            held.append(text)
+
+        check = _NativeCheck()
+        try:
+            await self._live(shape, make_relay(hold), self.rewrite(body), headers, _NativeLive(self, check))
+        except NativeUnsupported as e:
+            self._learned(model, False, str(e))
+        except UpstreamError as e:
+            if not self._maybe_unsupported(e):
+                raise
+            self.stats["native_fallbacks"] += 1
+            await self._stream_mode(shape, make_relay(emit), body, headers, "pinned")
+            # The pinned request was accepted (a failure after that ends the stream instead of
+            # raising), so the rejection was about deferred loading.
+            self._learned(model, False, f"rejected the request with HTTP {e.status}: {e.message[:200]}")
+            return
+        else:
+            if check.confirmed:
+                self._learned(model, True, "a tool_reference round trip worked")
+            for text in held:
+                await emit(text)
+            return
+        self.stats["native_fallbacks"] += 1
+        await self._stream_mode(shape, make_relay(emit), body, headers, "pinned")
+
+    async def _stream_mode(self, shape: Shape, relay: Relay, body: dict[str, Any], headers: dict[str, str],
+                           mode: str) -> None:
         policy: _Live
-        if small:
+        if mode == "pass":  # too few tools for search
+
             work, policy = body, _Live()
         elif mode == "pinned":
             req = self._pinned_setup(shape, body)
@@ -790,8 +1032,14 @@ class _Live:
 
 
 class _NativeLive(_Live):
-    def __init__(self, proxy: LoadoutProxy) -> None:
+    def __init__(self, proxy: LoadoutProxy, check: _NativeCheck | None = None) -> None:
         self.proxy = proxy
+        self.check = check
+
+    def start_round(self, rnd, work):
+        super().start_round(rnd, work)
+        if self.check:
+            self.check.next_request(work)
 
     def decide(self, raw):
         if raw.get("name") == SEARCH_TOOL:
@@ -803,6 +1051,8 @@ class _NativeLive(_Live):
         return [b for b in result.get("content") or [] if b.get("type") == "tool_use" and b.get("name") == SEARCH_TOOL]
 
     def follow_up(self, work, result, last):
+        if self.check:
+            self.check.calls([b.get("name") for b in result.get("content") or [] if b.get("type") == "tool_use"])
         # A search alongside real calls is dropped: the real calls go to the client (as unstreamed).
         if last or self.real or not self.hidden:
             return None

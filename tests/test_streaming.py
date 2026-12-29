@@ -207,7 +207,7 @@ async def collect(stream, on_event=None):
 
 def proxy(http, upstream="https://up.example", **kw):
     return LoadoutProxy(upstream=upstream, openai_upstream=upstream, http=http,
-                        resilience=kw.pop("resilience", fast()), **kw)
+                        resilience=kw.pop("resilience", fast()), mode=kw.pop("mode", "pinned"), **kw)
 
 
 # ---------------------------------------------------------------- pure text
@@ -331,7 +331,7 @@ async def test_anthropic_native_search_then_answer():
         a_start("msg_n") + a_text(0, "Searching.") + a_tool(1, "s1", SEARCH_TOOL, {"task": TASK}) + a_end("tool_use"),
         a_start("msg_m") + a_text(0, "The container is back.") + a_end(),
     )
-    p = proxy(http, upstream="https://api.anthropic.com")
+    p = proxy(http, mode="native")
     assert p.mode == "native"
     msg = check_anthropic(events_of(await collect(p.stream_messages(
         {"stream": True, "tools": anthropic_tools(), "messages": [{"role": "user", "content": TASK}]}))))

@@ -29,7 +29,7 @@ async def test_proxy_answers_search_and_returns_real_call():
             {"type": "tool_use", "id": "t2", "name": "docker__restart_container", "input": {"container": "web"}}]}
 
     proxy = LoadoutProxy(transport=upstream)
-    body = {"model": "deepseek-flash", "max_tokens": 512, "tools": _client_tools(),
+    body = {"model": "some-model", "max_tokens": 512, "tools": _client_tools(),
             "messages": [{"role": "user", "content": "restart the crashed docker container and tell slack"}]}
     out = await proxy.messages(body)
     assert out["content"][0]["name"] == "docker__restart_container"
@@ -72,7 +72,7 @@ async def test_inline_mode_loads_into_tool_list():
         return {"content": [{"type": "tool_use", "id": "c1", "name": "docker__restart_container",
                              "input": {"container": "web"}}], "stop_reason": "tool_use"}
 
-    assert LoadoutProxy(upstream="https://apihub.example.com/v1").mode == "pinned"  # auto: cache-safe
+    assert LoadoutProxy(upstream="https://apihub.example.com/v1").mode == "auto"  # not tried yet
     proxy = LoadoutProxy(upstream="https://apihub.example.com/v1", transport=upstream, mode="inline")
     assert proxy.mode == "inline"
     body = {"tools": _client_tools(), "messages": [{"role": "user", "content": "restart web and tell slack"}]}

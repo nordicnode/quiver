@@ -71,7 +71,7 @@ def _anthropic_model(seen):
 
 async def test_anthropic_three_turns_are_byte_prefix_extensions():
     seen = []
-    proxy = LoadoutProxy(upstream="https://reseller.example.com", transport=_anthropic_model(seen))
+    proxy = LoadoutProxy(upstream="https://reseller.example.com", transport=_anthropic_model(seen), mode="pinned")
     assert proxy.mode == "pinned"
     body = {"model": "m", "max_tokens": 256, "system": "You are an agent.", "tools": _anthropic_tools(),
             "messages": [{"role": "user", "content": TASK}]}
@@ -234,8 +234,8 @@ def test_canonical_tools_across_sessions():
 
 
 def test_auto_mode_choice():
-    assert LoadoutProxy(upstream="https://api.deepseek.com/anthropic").mode == "native"
-    assert LoadoutProxy(upstream="https://api.anthropic.com").mode == "native"
-    assert LoadoutProxy(upstream="https://agnes.example.com").mode == "pinned"
-    assert LoadoutProxy(upstream="https://api.deepseek.com/anthropic").mode_for("openai") == "pinned"
+    # No host is special: until an upstream has been tried, auto mode does not know.
+    for url in ("https://api.anthropic.com", "https://models.example.com/anthropic"):
+        assert LoadoutProxy(upstream=url).mode == "auto"
+        assert LoadoutProxy(upstream=url).mode_for("openai") == "pinned"
     assert LoadoutProxy(mode="inline").mode == "inline"
