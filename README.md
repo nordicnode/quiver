@@ -7,6 +7,8 @@
 
 <p align="center">Give your AI agent the tools a task needs, not every tool you have.</p>
 
+<p align="center"><a href="https://github.com/nordicnode/quiver/actions/workflows/ci.yml"><img src="https://github.com/nordicnode/quiver/actions/workflows/ci.yml/badge.svg" alt="CI"></a></p>
+
 Quiver sits between an AI agent and your MCP tool servers. Every tool you connect adds its
 description to the model's prompt, so a large setup makes each request bigger, costs more,
 and gives the model more chances to pick the wrong tool. Quiver works out which few tools the
