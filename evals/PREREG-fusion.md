@@ -204,3 +204,53 @@ Frozen weights at λ = 100 (59,750 candidate rows, 2,549 positives):
 | demo tuned @3/5/8 | 68/84/96 | 64/92/100 |
 
 Frozen for the blind run; blind sets have not been run.
+
+## Blind result and decision (2026-12-29)
+
+One blind run after freezing, keyword-only, with `scripts/experiments/realfix_eval.py` (extended
+with need-count splits). Main was re-measured with the same harness in the same session; its
+aggregates matched `evals/real-fixes/main.json` on every ToolRet blind set. Raw numbers:
+`evals/real-fixes/fusion-main.json`, `fusion-learned.json` (blind) and `fusion-dev-main.json`,
+`fusion-dev-learned.json` (dev). `rrf` default unchanged.
+
+### ToolRet blind (complete@5 / @10, main → learned)
+
+| Set | main | learned | Δ @5 / @10 |
+|---|---|---|---|
+| ToolBench 0–199 | 35.0 / 48.0 | 35.0 / 48.0 | 0 / 0 |
+| ToolBench 200–399 | 28.0 / 39.5 | 28.0 / 39.5 | 0 / 0 |
+| ToolLens | 9.0 / 15.0 | 9.5 / 15.0 | +0.5 / 0 |
+| ReverseChain | 5.5 / 6.0 | 5.5 / 6.0 | 0 / 0 |
+| T-Eval step (50) | 38.0 / 64.0 | 38.0 / 66.0 | 0 / +2.0 |
+| AutoTools music | 0.0 / 12.5 | 0.0 / 12.5 | 0 / 0 |
+| API-Bank | 38.6 / 43.6 | 39.6 / 43.6 | +1.0 / 0 |
+| AppBench | 50.0 / 65.6 | 50.0 / 65.6 | 0 / 0 |
+| **Sum @5 + @10** | **498.3** | **501.8** | **+3.5** |
+
+Splits by tools needed (1, 2, 3, 4+): no bucket drops on ToolBench, ToolBench 200–399,
+ReverseChain, AutoTools music or AppBench; ToolLens 2-tool @5 10.8 → 13.5; T-Eval step 2-tool
+@5 100 → 83.3 (one task), 4+ @5 10.5 → 15.8 and @10 36.8 → 42.1; API-Bank 1-tool @5 79.2 →
+81.2. Full buckets in the raw JSON.
+
+### Demo blind (complete@3 / @5 / @8; tasks in parentheses)
+
+| Set | main | learned | Δ tasks @5 / @8 |
+|---|---|---|---|
+| blind (25) | 68 / 84 / 92 | 72 / 84 / 92 | 0 / 0 |
+| blind2 (30) | 60 / 80 / 87 | 67 / 83 / 97 | +1 / +3 |
+| blind3 (30) | 80 / 93 / 97 | 80 / 87 / 93 | −2 / −1 |
+| blind4 (20) | 80 / 90 / 95 | 65 / 75 / 85 | −3 / −2 |
+
+By tools needed: blind4 1-tool 100/100/100 → 92/92/92 (−1 task), 2-tool 57/86/100 →
+29/57/86; blind3 1-tool @5 100 → 95 (−1 task), 2-tool 78/89/89 → 78/78/78; blind2 2-tool @3
+40 → 53 and 3-tool @5 0 → 50.
+
+### Rule check and decision
+
+- (a) **passes**: summed ToolRet blind complete@5 + complete@10 498.3 → 501.8 (+3.5).
+- (b) **passes**: no ToolRet blind set drops at @5 or @10 (largest gain T-Eval +2.0 at @10).
+- (c) **fails**: demo blind3 drops 2 tasks at k=5; demo blind4 drops 3 tasks at k=5 and 2 at
+  k=8.
+
+**Decision: learned fusion ships opt-in (`QUIVER_FUSION=learned`); `rrf` stays the default.**
+Every number is reported above and in the raw JSON; the default path is unchanged.
