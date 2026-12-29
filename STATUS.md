@@ -2,6 +2,37 @@
 
 Living report, updated as work lands. Newest first.
 
+## 2026-12-29: stream branch (live streaming in the proxy, CI)
+
+**Done**
+- **Live streaming** (`quiver/streaming.py` relays, `quiver/proxy.py` `stream_messages` /
+  `stream_chat_completions`). A `stream: true` request is relayed while the upstream writes:
+  text, thinking and other blocks go out at once; a tool call is held until complete, then a
+  hidden call (`quiver_search_tools`, a `quiver_call` that is invalid) is answered in the proxy
+  and a new round starts, and a real call is forwarded whole (pinned: as the real tool). Rounds
+  after the first continue the same client message (same id; Anthropic block indices and OpenAI
+  tool-call indices carry on; choice 0). The pinned ledger keys the message the client actually
+  assembled (all rounds' text), so the next turn still replays byte for byte. Nothing goes out
+  before the first visible content, so a failure before then is still a plain HTTP error;
+  after it, an Anthropic `error` event / OpenAI error chunk + `[DONE]`. The loop detector runs on
+  the live stream: cut-off blocks are closed and the message ends with `max_tokens` / `length`
+  and the `quiver` note. Retries/fallbacks happen only while the client has nothing of the
+  current round (`Upstream.complete(sink=...)`, per-attempt `delivered`). A client disconnect
+  cancels the upstream request. Non-streaming requests are unchanged; the old
+  complete-then-replay SSE helpers now share the same event synthesizer.
+- **CI**: `.github/workflows/ci.yml`, Python 3.12 and 3.13, `ruff check src tests scripts`,
+  `pytest -q` (the old single-version job also ran `quiver eval`; dropped, it is a benchmark).
+  Tests verified to pass with IPv4/IPv6 connects blocked and in a fresh venv from `.[dev]`.
+
+**Limits**
+- The client's final `usage` is the last round's (as unstreamed); hidden rounds are in `/quiver/stats`.
+- Tool-call arguments reach the client in one piece, not incrementally; the client waits
+  silently during a tool search (no keep-alive pings).
+- OpenAI streams: only choice 0 is relayed (`n` > 1 is not supported).
+- Out of search rounds with only hidden calls, the streamed answer ends with the
+  "could not find the right tools" text in native/inline mode too (unstreamed native/inline
+  still returns the last search call as is).
+
 ## 2026-12-29: cache branch (prompt-cache work + proxy resilience)
 
 **Done**
@@ -58,9 +89,8 @@ Living report, updated as work lands. Newest first.
   runs still to do.
 
 **Limits**
-- The proxy buffers each answer before the client sees it (it must inspect every round for search
-  calls), so streaming to the client starts at the end; the no-retry-after-delivery rule is
-  enforced in the transport (`on_delta`) for when live forwarding is added.
+- ~~The proxy buffers each answer before the client sees it.~~ Fixed on the `stream` branch
+  (live streaming, see above).
 - Fallbacks must speak the same wire format as the request; no cross-format translation.
 - Pinned mode drops a search or an invalid call that shares a turn with valid real calls.
 - The ledger is in memory (LRU, 20k turns): a proxy restart costs one cache miss per conversation.

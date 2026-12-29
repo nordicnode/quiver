@@ -193,8 +193,8 @@ setting, environment variable and proxy flag is listed in
 - The benchmarks use fake tool servers and a few dozen tasks. It has not yet been measured on
   a large set of real servers.
 - Splitting a request into steps is tuned for English.
-- The proxy waits for the model's full answer before passing it on, so your app gets the reply
-  all at once rather than word by word.
+- When your app streams, the proxy passes text on word by word, but holds each tool call
+  until it is complete, and the reply pauses while the proxy runs a tool search.
 - The proxy only manages the tools your app sends, and only steps in when a request has 12 or
   more tools.
 - Fallback providers must use the same format (Anthropic or OpenAI) as the request.

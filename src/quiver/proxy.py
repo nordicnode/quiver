@@ -28,10 +28,14 @@ Run: ``quiver proxy --port 8787`` then set ``ANTHROPIC_BASE_URL=http://127.0.0.1
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import copy
 import json
 import logging
 import os
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 from quiver.catalog import SEP, Catalog, ToolRecord
@@ -55,6 +59,7 @@ from quiver.pinned import (
 from quiver.planner import Planner
 from quiver.resilience import ResilienceConfig, Upstream, UpstreamError, UpstreamRouter, UpstreamSpec
 from quiver.retrieval.hybrid import HybridRetriever
+from quiver.streaming import AnthropicRelay, OpenAIRelay, Relay, message_events, sse_text
 
 log = logging.getLogger(__name__)
 
@@ -63,6 +68,7 @@ DEFAULT_UPSTREAM = "https://api.deepseek.com/anthropic"
 DEFAULT_OPENAI_UPSTREAM = "https://api.deepseek.com"
 MODES = ("auto", "native", "pinned", "inline")
 MAX_BREAKPOINTS = 4  # Anthropic's limit per request
+NO_TOOLS = "I could not find the right tools for this request."
 SEARCH_TASK_SCHEMA = {
     "type": "object",
     "properties": {"task": {"type": "string", "description": "The whole task, in plain words"}},
@@ -218,6 +224,31 @@ def place_breakpoints(out: dict[str, Any], client_count: int) -> int:
                 blocks[-1]["cache_control"] = dict(eph)
                 added += 1
     return added
+
+
+@dataclass
+class _InlineState:
+    key: str  # the conversation
+    by_name: dict[str, dict[str, Any]]
+    searchable: list[dict[str, Any]]  # tools not loaded yet
+
+
+@dataclass
+class _PinnedRequest:
+    by_name: dict[str, ToolDef]
+    pinned: set[str]  # tool names in the fixed tools array
+    cands: list[dict[str, Any]]  # the searchable tools
+    prefix: str  # ledger key of the conversation up to the new assistant message
+    work: dict[str, Any]  # the first upstream request
+    hidden: list[dict[str, Any]] = field(default_factory=list)  # search turns the client never sees
+
+
+def _fix_call_id(raw: dict[str, Any], seen: set[str], prefix: str, rnd: int, i: int) -> None:
+    """Call ids key the results and the ledger: fill in one the upstream left empty or repeated
+    (``i``: the call's position in its round), deterministically."""
+    if not raw.get("id") or raw["id"] in seen:
+        raw["id"] = f"call_q{chain(prefix, str(rnd))[:12]}_{i}"
+    seen.add(raw["id"])
 
 
 class LoadoutProxy:
@@ -436,12 +467,18 @@ class LoadoutProxy:
                 # The model searched and called real tools in the same turn: return the real
                 # calls to the client and drop the search (its loads are not needed yet).
                 return {**resp, "content": [b for b in content if b.get("name") != SEARCH_TOOL]}
-            work = copy.deepcopy(work)
-            work["messages"] = list(work.get("messages", [])) + [
-                {"role": "assistant", "content": content},
-                {"role": "user", "content": [self._answer_search(work, b) for b in searches]},
-            ]
+            work = self._native_next(work, content, searches)
         return resp
+
+    def _native_next(self, work: dict[str, Any], content: list[dict[str, Any]],
+                     searches: list[dict[str, Any]]) -> dict[str, Any]:
+        """The next request of a native search loop: the search turn and its answer appended."""
+        work = copy.deepcopy(work)
+        work["messages"] = list(work.get("messages", [])) + [
+            {"role": "assistant", "content": content},
+            {"role": "user", "content": [self._answer_search(work, b) for b in searches]},
+        ]
+        return work
 
     async def chat_completions(self, body: dict[str, Any], headers: dict[str, str] | None = None) -> dict[str, Any]:
         """OpenAI ``/v1/chat/completions`` (always pinned: see ``mode_for``)."""
@@ -455,8 +492,7 @@ class LoadoutProxy:
 
     async def _messages_inline(self, body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
         work, searchable = self.rewrite_inline(body)
-        key = self._conv_key(body)
-        by_name = {t["name"]: t for t in body.get("tools") or []}
+        state = _InlineState(self._conv_key(body), {t["name"]: t for t in body.get("tools") or []}, searchable)
         resp: dict[str, Any] = {}
         for _ in range(MAX_SEARCH_ROUNDS + 1):
             resp = await self._send(work, headers)
@@ -466,22 +502,30 @@ class LoadoutProxy:
                 return resp
             if any(b.get("type") == "tool_use" and b.get("name") != SEARCH_TOOL for b in content):
                 return {**resp, "content": [b for b in content if b.get("name") != SEARCH_TOOL]}
-            results = []
-            for b in searches:
-                picks = self._pick(searchable, (b.get("input") or {}).get("task") or "", work.get("messages", []))
-                new = [n for n in picks if n not in self._loaded[key]]
-                self._loaded[key].extend(new)
-                work = copy.deepcopy(work)
-                work["tools"] = work["tools"] + canonical([by_name[n] for n in new if n in by_name])  # append-only
-                searchable = [t for t in searchable if t["name"] not in new]
-                text = ("Loaded: " + ", ".join(picks) + ". They are in your tool list now; call them directly.") if picks \
-                    else "No matching tools. Try describing the task differently."
-                results.append({"type": "tool_result", "tool_use_id": b["id"], "content": text})
-            work["messages"] = list(work.get("messages", [])) + [
-                {"role": "assistant", "content": content},
-                {"role": "user", "content": results},
-            ]
+            work = self._inline_next(work, content, searches, state)
         return resp
+
+    def _inline_next(self, work: dict[str, Any], content: list[dict[str, Any]], searches: list[dict[str, Any]],
+                     state: _InlineState) -> dict[str, Any]:
+        """The next request of an inline search loop: found tools appended to the tool list,
+        the search turn and its answer to the messages."""
+        loaded = self._loaded.setdefault(state.key, [])
+        results = []
+        for b in searches:
+            picks = self._pick(state.searchable, (b.get("input") or {}).get("task") or "", work.get("messages", []))
+            new = [n for n in picks if n not in loaded]
+            loaded.extend(new)
+            work = copy.deepcopy(work)
+            work["tools"] = work["tools"] + canonical([state.by_name[n] for n in new if n in state.by_name])  # append-only
+            state.searchable = [t for t in state.searchable if t["name"] not in new]
+            text = ("Loaded: " + ", ".join(picks) + ". They are in your tool list now; call them directly.") if picks \
+                else "No matching tools. Try describing the task differently."
+            results.append({"type": "tool_result", "tool_use_id": b["id"], "content": text})
+        work["messages"] = list(work.get("messages", [])) + [
+            {"role": "assistant", "content": content},
+            {"role": "user", "content": results},
+        ]
+        return work
 
     # ---------------------------------------------------------------- pinned
 
@@ -578,13 +622,12 @@ class LoadoutProxy:
         client_msg = shape.map_calls(a_up, client_form)
         stop = None
         if verdicts and all(v[0] == "internal" for v in verdicts.values()):  # out of rounds: end in words
-            note = "I could not find the right tools for this request."
-            up_msg, client_msg = shape.ensure_text(up_msg, note), shape.ensure_text(client_msg, note)
+            up_msg, client_msg = shape.ensure_text(up_msg, NO_TOOLS), shape.ensure_text(client_msg, NO_TOOLS)
             stop = "end_turn" if shape.name == "anthropic" else "stop"
         self.ledger.put(Ledger.key(prefix, shape.canon(client_msg)), Turn(hidden, up_msg))
         return shape.response(resp, client_msg, stop)
 
-    async def _pinned(self, shape: Shape, body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+    def _pinned_setup(self, shape: Shape, body: dict[str, Any]) -> _PinnedRequest:
         defs = shape.tools(body)
         by_name = {d.name: d for d in defs}
         tools, deferrable = self.pinned_tools(shape, defs)
@@ -601,83 +644,271 @@ class LoadoutProxy:
         work["messages"] = upstream_msgs
         if "tool_choice" in body:
             work["tool_choice"] = shape.tool_choice(body["tool_choice"], pinned)
-        hidden: list[dict[str, Any]] = []
+        return _PinnedRequest(by_name, pinned, cands, prefix, work)
+
+    async def _pinned(self, shape: Shape, body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+        req = self._pinned_setup(shape, body)
+        work = req.work
         resp: dict[str, Any] = {}
         for rnd in range(MAX_SEARCH_ROUNDS + 1):
             resp = await self._send(work, headers, shape.name)
             a_up = shape.assistant(resp)
-            # Call ids key the results and the ledger: fill in any the upstream left empty or repeated.
             seen_ids: set[str] = set()
             for i, c in enumerate(shape.calls(a_up)):
-                if not c.id or c.id in seen_ids:
-                    c.raw["id"] = f"call_q{chain(prefix, str(rnd))[:12]}_{i}"
-                seen_ids.add(c.raw["id"])
-            verdicts = {c.id: self._classify(c, by_name, pinned, cands, work["messages"]) for c in shape.calls(a_up)}
+                _fix_call_id(c.raw, seen_ids, req.prefix, rnd, i)
+            verdicts = {c.id: self._classify(c, req.by_name, req.pinned, req.cands, work["messages"])
+                        for c in shape.calls(a_up)}
             internal = [cid for cid, v in verdicts.items() if v[0] == "internal"]
             final = len(internal) < len(verdicts) or not internal or rnd == MAX_SEARCH_ROUNDS
             if not final:
                 results = [(cid, verdicts[cid][1][0], verdicts[cid][1][1]) for cid in internal]
                 add = [a_up] + shape.results(results)
-                hidden += add
+                req.hidden += add
                 work = {**work, "messages": work["messages"] + add}
                 continue
-            return self._finish(shape, resp, a_up, verdicts, hidden, prefix)
+            return self._finish(shape, resp, a_up, verdicts, req.hidden, req.prefix)
         return resp
+
+    # ---------------------------------------------------------------- live streaming
+
+    def stream_messages(self, body: dict[str, Any], headers: dict[str, str] | None = None) -> AsyncIterator[str]:
+        """Anthropic ``/v1/messages`` with ``stream: true``: the answer as Server-Sent Events,
+        passed on while the upstream writes it.
+
+        A request that fails before anything reached the client raises its
+        :class:`UpstreamError` from the first iteration, so it can still get a proper HTTP
+        error; after that, a failure ends the stream with an ``error`` event."""
+        return _pump(lambda emit: self._stream(AnthropicShape(), AnthropicRelay(emit), body, headers or {}))
+
+    def stream_chat_completions(self, body: dict[str, Any], headers: dict[str, str] | None = None
+                                ) -> AsyncIterator[str]:
+        """OpenAI ``/v1/chat/completions`` with ``stream: true`` (see :meth:`stream_messages`)."""
+        usage = bool((body.get("stream_options") or {}).get("include_usage"))
+        return _pump(lambda emit: self._stream(OpenAIShape(), OpenAIRelay(emit, usage), body, headers or {}))
+
+    async def _stream(self, shape: Shape, relay: Relay, body: dict[str, Any], headers: dict[str, str]) -> None:
+        self.stats["requests"] += 1
+        defs = shape.tools(body)
+        small = len(defs) < self.defer_threshold or any(d.name in INTERNAL for d in defs)
+        mode = self.mode_for(shape.name)
+        policy: _Live
+        if small:
+            work, policy = body, _Live()
+        elif mode == "pinned":
+            req = self._pinned_setup(shape, body)
+            work, policy = req.work, _PinnedLive(self, shape, req)
+        elif mode == "inline":
+            work, searchable = self.rewrite_inline(body)
+            state = _InlineState(self._conv_key(body), {t["name"]: t for t in body.get("tools") or []}, searchable)
+            policy = _InlineLive(self, state)
+        else:
+            work, policy = self.rewrite(body), _NativeLive(self)
+        try:
+            await self._live(shape, relay, work, headers, policy)
+        except Exception as e:
+            if not relay.started:
+                raise  # nothing sent yet: the caller answers with a plain HTTP error
+            if isinstance(e, UpstreamError):
+                log.warning("upstream failed mid-stream: %s", e)
+                err = e.body.get("error") if isinstance(e.body, dict) else None
+                kind = err.get("type") if isinstance(err, dict) and isinstance(err.get("type"), str) else e.kind
+                await relay.error(kind, str(e))
+            else:
+                log.exception("streaming failed")
+                await relay.error("api_error", str(e))
+
+    async def _live(self, shape: Shape, relay: Relay, work: dict[str, Any], headers: dict[str, str],
+                    policy: _Live) -> None:
+        """The search loop, streamed: every round goes through ``relay``, which passes text on
+        at once and asks ``policy`` about each tool call when it is complete."""
+        resp: dict[str, Any] = {}
+        result: dict[str, Any] = {}
+        aborted = False
+        for rnd in range(MAX_SEARCH_ROUNDS + 1):
+            policy.start_round(rnd, work)
+            relay.start_round()
+            relay.decide = policy.decide
+            resp = await self._send_live(work, headers, shape.name, relay)
+            aborted = bool(resp.get("quiver"))  # the loop detector cut the answer off
+            await relay.close_round(complete=not aborted)
+            result = relay.round_result()
+            nxt = None if aborted else policy.follow_up(work, result, last=rnd == MAX_SEARCH_ROUNDS)
+            if nxt is None:
+                break
+            work = nxt
+        stop = _stop_reason(shape, resp if aborted else result)
+        # Out of rounds with only hidden calls: end in words rather than with nothing.
+        no_tools = not aborted and bool(policy.hidden) and not policy.real
+        if no_tools:
+            if not relay.has_text():
+                await relay.text(NO_TOOLS)
+            stop = "end_turn" if shape.name == "anthropic" else "stop"
+        policy.finish(result, relay, no_tools)
+        await relay.finish(stop, result.get("usage"), resp.get("quiver"))
+
+    async def _send_live(self, body: dict[str, Any], headers: dict[str, str], shape: str, relay: Relay
+                         ) -> dict[str, Any]:
+        body = self.cap_output({k: v for k, v in body.items() if k not in ("stream", "stream_options")})
+        if self.transport:  # tests: a complete answer, relayed as the stream that would carry it
+            resp = await self.transport(json.loads(dumps(body)), headers)
+            await relay.begin()
+            for event, data in message_events(shape, resp):
+                await relay.event(event, data)
+        else:
+            resp = await self.router(shape).complete(body, headers, sink=relay)
+        self._account(resp)
+        return resp
+
+
+def _stop_reason(shape: Shape, resp: dict[str, Any]) -> str | None:
+    if shape.name == "anthropic":
+        return resp.get("stop_reason")
+    return ((resp.get("choices") or [{}])[0]).get("finish_reason")
+
+
+class _Live:
+    """What a streamed request does with each round's tool calls. This base hands every call
+    to the client and never starts another round (a request too small for tool search)."""
+
+    def start_round(self, rnd: int, work: dict[str, Any]) -> None:
+        self.rnd = rnd
+        self.work = work
+        self.hidden: list[dict[str, Any]] = []  # calls of this round the client does not get
+        self.real = 0  # calls of this round the client gets
+
+    def decide(self, raw: dict[str, Any]) -> dict[str, Any] | None:
+        """A complete tool call -> what the client gets, or None to keep it in the proxy."""
+        self.real += 1
+        return raw
+
+    def follow_up(self, work: dict[str, Any], result: dict[str, Any], last: bool) -> dict[str, Any] | None:
+        """The next upstream request after this round, or None when this round was the answer."""
+        return None
+
+    def finish(self, result: dict[str, Any], relay: Relay, no_tools: bool) -> None:
+        """The answer is complete (``result``: its last round as the upstream wrote it)."""
+
+
+class _NativeLive(_Live):
+    def __init__(self, proxy: LoadoutProxy) -> None:
+        self.proxy = proxy
+
+    def decide(self, raw):
+        if raw.get("name") == SEARCH_TOOL:
+            self.hidden.append(raw)
+            return None
+        return super().decide(raw)
+
+    def _searches(self, result):
+        return [b for b in result.get("content") or [] if b.get("type") == "tool_use" and b.get("name") == SEARCH_TOOL]
+
+    def follow_up(self, work, result, last):
+        # A search alongside real calls is dropped: the real calls go to the client (as unstreamed).
+        if last or self.real or not self.hidden:
+            return None
+        return self.proxy._native_next(work, result.get("content") or [], self._searches(result))
+
+
+class _InlineLive(_NativeLive):
+    def __init__(self, proxy: LoadoutProxy, state: _InlineState) -> None:
+        super().__init__(proxy)
+        self.state = state
+
+    def follow_up(self, work, result, last):
+        if last or self.real or not self.hidden:
+            return None
+        return self.proxy._inline_next(work, result.get("content") or [], self._searches(result), self.state)
+
+
+class _PinnedLive(_Live):
+    def __init__(self, proxy: LoadoutProxy, shape: Shape, req: _PinnedRequest) -> None:
+        self.proxy = proxy
+        self.shape = shape
+        self.req = req
+
+    def start_round(self, rnd, work):
+        super().start_round(rnd, work)
+        self.seen: set[str] = set()
+        self.verdicts: dict[str, tuple[str, Any]] = {}
+
+    def decide(self, raw):
+        _fix_call_id(raw, self.seen, self.req.prefix, self.rnd, len(self.verdicts))
+        call = self.shape.call_of(raw)
+        r = self.req
+        kind, val = self.verdicts[call.id] = self.proxy._classify(call, r.by_name, r.pinned, r.cands,
+                                                                  self.work["messages"])
+        if kind == "internal":
+            self.hidden.append(raw)
+            return None
+        self.real += 1
+        return raw if kind == "pass" else self.shape.real_call(call, *val)
+
+    def follow_up(self, work, result, last):
+        if last or self.real or not self.hidden:
+            return None
+        a_up = self.shape.assistant(result)
+        add = [a_up] + self.shape.results([(c["id"], *self.verdicts[c["id"]][1]) for c in self.hidden])
+        self.req.hidden += add
+        return {**work, "messages": work["messages"] + add}
+
+    def finish(self, result, relay, no_tools):
+        # Remember what the upstream saw for the message the client now holds: every round's
+        # text (already streamed) and the real calls, keyed by what the client was given.
+        a_up = self.shape.assistant(result)
+        up_msg = self.shape.map_calls(a_up, lambda c: None if self.verdicts.get(c.id, ("internal",))[0] == "internal"
+                                      else c.raw)
+        if no_tools:
+            up_msg = self.shape.ensure_text(up_msg, NO_TOOLS)
+        key = Ledger.key(self.req.prefix, self.shape.canon(relay.client_message()))
+        self.proxy.ledger.put(key, Turn(self.req.hidden, up_msg))
+
+
+_END = object()
+
+
+async def _pump(run: Callable[[Callable[[str], Awaitable[None]]], Awaitable[None]]) -> AsyncIterator[str]:
+    """Run ``run(emit)`` in a task and yield what it emits, as it emits it. An exception from
+    ``run`` is raised here; closing the iterator early (the client went away) cancels ``run``,
+    which closes the upstream connection."""
+    queue: asyncio.Queue[Any] = asyncio.Queue()
+
+    async def emit(text: str) -> None:
+        queue.put_nowait(text)
+
+    async def main() -> None:
+        try:
+            await run(emit)
+        except Exception as e:
+            queue.put_nowait(e)
+        else:
+            queue.put_nowait(_END)
+
+    task = asyncio.create_task(main())
+    try:
+        while True:
+            item = await queue.get()
+            if item is _END:
+                return
+            if isinstance(item, BaseException):
+                raise item
+            yield item
+    finally:
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
 
 def sse_from_message(msg: dict[str, Any]):
     """Turn a complete Anthropic message into the streaming events a client expects."""
-
-    def ev(name: str, data: dict[str, Any]) -> str:
-        return f"event: {name}\ndata: {json.dumps(data)}\n\n"
-
-    start = {k: v for k, v in msg.items() if k != "content"}
-    start["content"] = []
-    usage = msg.get("usage") or {}
-    yield ev("message_start", {"type": "message_start", "message": start})
-    for i, block in enumerate(msg.get("content") or []):
-        t = block.get("type")
-        if t == "text":
-            yield ev("content_block_start", {"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}})
-            yield ev("content_block_delta", {"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": block.get("text", "")}})
-        elif t == "tool_use":
-            head = {k: v for k, v in block.items() if k != "input"}
-            head["input"] = {}
-            yield ev("content_block_start", {"type": "content_block_start", "index": i, "content_block": head})
-            yield ev("content_block_delta", {"type": "content_block_delta", "index": i, "delta": {"type": "input_json_delta", "partial_json": json.dumps(block.get("input") or {})}})
-        elif t == "thinking":
-            yield ev("content_block_start", {"type": "content_block_start", "index": i, "content_block": {"type": "thinking", "thinking": ""}})
-            yield ev("content_block_delta", {"type": "content_block_delta", "index": i, "delta": {"type": "thinking_delta", "thinking": block.get("thinking", "")}})
-            if block.get("signature"):
-                yield ev("content_block_delta", {"type": "content_block_delta", "index": i, "delta": {"type": "signature_delta", "signature": block["signature"]}})
-        else:
-            yield ev("content_block_start", {"type": "content_block_start", "index": i, "content_block": block})
-        yield ev("content_block_stop", {"type": "content_block_stop", "index": i})
-    yield ev("message_delta", {"type": "message_delta", "delta": {"stop_reason": msg.get("stop_reason"), "stop_sequence": msg.get("stop_sequence")}, "usage": {"output_tokens": usage.get("output_tokens", 0)}})
-    yield ev("message_stop", {"type": "message_stop"})
+    for event, data in message_events("anthropic", msg):
+        yield sse_text(event, data)
 
 
 def sse_from_chat_completion(resp: dict[str, Any], include_usage: bool = False):
     """Turn a complete chat completion into the streaming chunks an OpenAI client expects."""
-    base = {k: resp.get(k) for k in ("id", "created", "model", "system_fingerprint") if k in resp}
-    base["object"] = "chat.completion.chunk"
-    choice = (resp.get("choices") or [{}])[0]
-    msg = choice.get("message") or {}
-
-    def chunk(delta: dict[str, Any], finish: str | None = None) -> str:
-        return "data: " + json.dumps({**base, "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}) + "\n\n"
-
-    yield chunk({"role": "assistant", "content": ""})
-    if msg.get("reasoning_content"):
-        yield chunk({"reasoning_content": msg["reasoning_content"]})
-    if msg.get("content"):
-        yield chunk({"content": msg["content"]})
-    for i, tc in enumerate(msg.get("tool_calls") or []):
-        yield chunk({"tool_calls": [{"index": i, "id": tc.get("id"), "type": "function",
-                                     "function": tc.get("function") or {}}]})
-    yield chunk({}, choice.get("finish_reason") or "stop")
-    if include_usage and resp.get("usage"):
-        yield "data: " + json.dumps({**base, "choices": [], "usage": resp["usage"]}) + "\n\n"
-    yield "data: [DONE]\n\n"
+    for _, data in message_events("openai", resp, include_usage):
+        yield sse_text("", data, named=False)
 
 
 def _error_response(e: UpstreamError, shape: str):
@@ -702,34 +933,54 @@ def build_app(proxy: LoadoutProxy):
     from starlette.responses import JSONResponse, StreamingResponse
     from starlette.routing import Route
 
+    def failure(e: Exception, shape: str):
+        if isinstance(e, UpstreamError):
+            return _error_response(e, shape)
+        log.exception("upstream failed")
+        err = {"type": "api_error", "message": str(e)}
+        return JSONResponse({"type": "error", "error": err} if shape == "anthropic" else {"error": err},
+                            status_code=502)
+
+    async def live(events: AsyncIterator[str], shape: str):
+        # Hold the response until the first event: a request that fails before any output
+        # still gets a real HTTP status instead of a 200 stream carrying an error.
+        try:
+            first = await anext(events)
+        except StopAsyncIteration:
+            first = ""
+        except Exception as e:
+            return failure(e, shape)
+
+        async def body():
+            try:
+                yield first
+                async for chunk in events:
+                    yield chunk
+            finally:
+                await events.aclose()
+
+        return StreamingResponse(body(), media_type="text/event-stream",
+                                 headers={"cache-control": "no-cache", "x-accel-buffering": "no"})
+
     async def messages(request: Request):
         body = await request.json()
         headers = {k.lower(): v for k, v in request.headers.items()}
-        try:
-            msg = await proxy.messages(body, headers)
-        except UpstreamError as e:
-            return _error_response(e, "anthropic")
-        except Exception as e:
-            log.exception("upstream failed")
-            return JSONResponse({"type": "error", "error": {"type": "api_error", "message": str(e)}}, status_code=502)
         if body.get("stream"):
-            return StreamingResponse(sse_from_message(msg), media_type="text/event-stream")
-        return JSONResponse(msg)
+            return await live(proxy.stream_messages(body, headers), "anthropic")
+        try:
+            return JSONResponse(await proxy.messages(body, headers))
+        except Exception as e:
+            return failure(e, "anthropic")
 
     async def chat(request: Request):
         body = await request.json()
         headers = {k.lower(): v for k, v in request.headers.items()}
-        try:
-            resp = await proxy.chat_completions(body, headers)
-        except UpstreamError as e:
-            return _error_response(e, "openai")
-        except Exception as e:
-            log.exception("upstream failed")
-            return JSONResponse({"error": {"type": "api_error", "message": str(e)}}, status_code=502)
         if body.get("stream"):
-            usage = bool((body.get("stream_options") or {}).get("include_usage"))
-            return StreamingResponse(sse_from_chat_completion(resp, usage), media_type="text/event-stream")
-        return JSONResponse(resp)
+            return await live(proxy.stream_chat_completions(body, headers), "openai")
+        try:
+            return JSONResponse(await proxy.chat_completions(body, headers))
+        except Exception as e:
+            return failure(e, "openai")
 
     async def stats(_request: Request):
         return JSONResponse(proxy.stats)

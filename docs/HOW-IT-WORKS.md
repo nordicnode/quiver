@@ -103,6 +103,18 @@ Three ways to load what the search found (`--mode`):
 pinned everywhere else; `/chat/completions` always uses pinned. Tools are serialised
 canonically (sorted keys, core tools sorted by name), so equal catalogs give equal bytes.
 
+## Streaming
+
+When the app asks for a stream (`"stream": true`), the proxy passes the answer on while the
+model writes it, in the same format the app asked for (Anthropic events or OpenAI chunks).
+Text and thinking go out at once. A tool call is held until it is complete: a search or
+dispatch call meant for the proxy is answered inside it and the model carries on in a new
+request, while a call of one of the app's tools is handed on whole. The app sees one message
+throughout: text written before a search stays, and what comes after continues the same
+message. A request that fails before anything was sent gets an ordinary HTTP error; one that
+fails after ends the stream with an error event. Requests without `stream` are answered in one
+piece, as before.
+
 ## Proxy resilience
 
 - The upstream is always streamed and read back into one message, with separate timeouts for
@@ -111,7 +123,7 @@ canonically (sorted keys, core tools sorted by name), so equal catalogs give equ
   `retry-after-ms`. A 429 is treated as a concurrency limit (short wait) when the provider's
   rate-limit headers show quota left or its error names concurrency, otherwise as a rate
   limit (long wait, or until the reset header). 5xx, 408, timeouts and dropped streams are
-  retried; other 4xx are not. Nothing is retried once output has been handed on.
+  retried; other 4xx are not. Nothing is retried once output has been handed on to the app.
 - **Concurrency queue.** `--max-concurrency N` caps requests in flight per upstream; the rest
   wait in the proxy instead of failing at the provider.
 - **Circuit breaker and fallbacks.** After 5 failed attempts an upstream is skipped for 30 s,
