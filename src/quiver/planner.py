@@ -410,8 +410,10 @@ class Planner:
             out.append(pick)
         return out
 
-    def _plan_main(self, task: str, max_tools: int = 8, exclude: set[str] | None = None,
-                   learned: bool = True) -> list[Pick]:
+    def _step_search(
+        self, task: str, exclude: set[str] | None = None
+    ) -> tuple[list[str], Literals, dict[str, int], list[list[tuple[str, float]]]]:
+        """The task's steps and each step's ranked candidates, as planning computes them."""
         exclude = exclude or set()
         intents = decompose(task, actions=self.actions() if (self.use_signals and self.merge_steps) else None)
         entities = self.literals(task)
@@ -435,6 +437,19 @@ class Planner:
             per_intent.append(res)
             if res and (r0 := self.catalog.get(res[0][0])):
                 prev_server = r0.server
+        return intents, entities, task_aff, per_intent
+
+    def step_tops(self, task: str) -> list[str]:
+        """The top-ranked tool of every step the task is split into (one entry per step, so two
+        steps with the same top tool count twice), using the same decomposition and per-step
+        ranking as :meth:`plan`."""
+        _, _, _, per_intent = self._step_search(task)
+        return [res[0][0] for res in per_intent if res]
+
+    def _plan_main(self, task: str, max_tools: int = 8, exclude: set[str] | None = None,
+                   learned: bool = True) -> list[Pick]:
+        exclude = exclude or set()
+        intents, entities, task_aff, per_intent = self._step_search(task, exclude)
         whole_wide = [(k, s) for k, s in self._search(task, task_aff, entities, limit=40) if k not in exclude]
         whole = whole_wide[:15]
         # A step's pick must also make sense for the request as a whole (be in its wider

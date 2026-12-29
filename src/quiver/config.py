@@ -201,7 +201,8 @@ class Settings:
     # Each upstream is pinged this often; a failed or slow ping marks it down and Quiver
     # reconnects with backoff (1 s doubling to 60 s).
     heartbeat_s: float = 30.0
-    # At most this many tools from one server per search, unless the task names that server.
+    # At most this many tools from one server per search. A server the task names by its
+    # configured name gets max(this, the number of steps whose top tool is on it) instead.
     # None: 60% of the loadout (5 of 8); 0: no cap.
     max_per_server: int | None = None
 

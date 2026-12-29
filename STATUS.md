@@ -23,6 +23,31 @@ Living report, updated as work lands. Newest first.
   `approvals.json` or the screen settings still makes all entries stale until re-fetched
   (as before).
 
+## 2026-12-29: named-server cap (branch `named-server-cap`)
+
+**Done**
+- **Named-server cap.** `Gateway.cap_per_server` no longer lifts the per-server cap when the
+  task names a server. A named server (its configured name in the user's words,
+  case-insensitive) may keep `max(max_per_server, number of steps whose top tool is on it)`
+  tools. The count uses the planner's own step decomposition and per-step ranking
+  (`Planner.step_tops`, shared with `_plan_main`), and the named server's step-top tools lead
+  the refill so the cap cannot drop the steps it is the top choice for. Other servers keep
+  their slots and stay under the base cap (default 60% of `max_tools`).
+- **Configured-name matching** no longer camel-splits the user's text: "GitHub" now names the
+  `github` server (it tokenised to `git hub` and missed).
+- **Tests** (`tests/test_server_cap.py`, both fail on main): the check task "search the
+  codebase for TODO comments and open a GitHub issue listing them" keeps 5 GitHub tools of 8
+  with 3 slots for other servers (main lifted the lowercase spelling to 6 GitHub / 2 Jira),
+  and a named server that tops five steps keeps all five step tops with `max_per_server: 2`
+  while other servers stay capped at 2.
+
+**Limits**
+- A named server gains slots only for the steps it tops; its other tools stay under the base
+  cap. The check task still lacks `shell__grep_code` (retrieval wording, not this change).
+- The check task's exact "GitHub" spelling already gave 5 GitHub / 2 Jira / 1 Sentry on main
+  because the camel-split missed the name; the fix keeps that cap while now recognising the
+  server as named.
+
 ## 2026-12-29 (evening): handoff
 
 Development is being handed to another coding agent. Current state, measured results and the

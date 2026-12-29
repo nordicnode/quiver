@@ -290,31 +290,47 @@ class Gateway:
         return out
 
     def cap_per_server(self, task: str, picks: list[Pick], k: int) -> list[Pick]:
-        """At most ``max_per_server`` of the ``k`` slots for one server, unless the task names
-        that server. One server's tools, however many or however worded, can't crowd every
-        other server out of a loadout ("tool flooding"); freed slots go to the planner's next
-        picks from other servers.
+        """At most ``max_per_server`` of the ``k`` slots for one server, so one server's tools,
+        however many or however worded, can't crowd every other server out of a loadout ("tool
+        flooding"); freed slots go to the planner's next picks from other servers.
 
-        Only the server's configured name in the user's words lifts the cap. Words learned from
-        tool descriptions (the planner's app vocabulary) are not trusted for this: a flooding
-        server writes those descriptions itself.
+        A server the task names may keep every step it is the top choice for: its cap is
+        ``max(max_per_server, number of steps whose top tool is on that server)``. Only the
+        server's configured name in the user's words relaxes the cap, and only up to its own
+        steps. Words learned from tool descriptions (the planner's app vocabulary) are not
+        trusted for this: a flooding server writes those descriptions itself.
         """
         m = self.config.settings.max_per_server
         m = max(1, -(-3 * k // 5)) if m is None else m  # default: 60% of the loadout (5 of 8)
         if m <= 0:
             return picks
-        from quiver.text import split_identifier, tokenize
+        from quiver.text import tokenize
 
-        words = set(tokenize(task))
+        words = set(tokenize(task.lower()))
 
-        def capped(server: str) -> bool:
-            return not (set(tokenize(split_identifier(server))) & words)
+        def named(server: str) -> bool:
+            return bool(set(tokenize(server.lower())) & words)
 
         def server(p: Pick) -> str:
             rec = self.catalog.get(p.tool)
             return rec.server if rec else ""
 
-        if all(n <= m or not capped(s) for s, n in Counter(server(p) for p in picks).items()):
+        # Count the planner's own steps whose top tool is on a server the task names.
+        named_servers = {s for s in self.catalog.servers() if named(s)}
+        step_counts: Counter[str] = Counter()
+        step_tops: set[str] = set()
+        if named_servers:
+            for tool in self.planner.step_tops(task):
+                rec = self.catalog.get(tool)
+                if rec and rec.server in named_servers:
+                    step_counts[rec.server] += 1
+                    step_tops.add(tool)
+        caps = {s: max(m, n) for s, n in step_counts.items()}
+
+        def limit(s: str) -> int:
+            return caps.get(s, m)
+
+        if all(n <= limit(s) for s, n in Counter(server(p) for p in picks).items()):
             return picks
         kept: list[Pick] = []
         per: Counter[str] = Counter()
@@ -322,9 +338,13 @@ class Gateway:
         # the planner's longer list too).
         more = [Pick(q, score, ["filled after the per-server cap"]) for q, score in self.retriever.search(task, 60)
                 if q in self.catalog]
-        for p in [*picks, *self.planner.plan(task, max_tools=min(2 * k, 40)), *more]:
+        candidates = [*picks, *self.planner.plan(task, max_tools=min(2 * k, 40)), *more]
+        # A named server's step-top tools lead the refill, so the cap can't fill up with that
+        # server's other tools and drop the steps it is the top choice for.
+        ordered = [p for p in candidates if p.tool in step_tops] + [p for p in candidates if p.tool not in step_tops]
+        for p in ordered:
             s = server(p)
-            if len(kept) >= k or any(x.tool == p.tool for x in kept) or (per[s] >= m and capped(s)):
+            if len(kept) >= k or any(x.tool == p.tool for x in kept) or per[s] >= limit(s):
                 continue
             per[s] += 1
             kept.append(p)
