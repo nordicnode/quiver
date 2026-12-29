@@ -75,7 +75,7 @@ class Expander:
 
     def _chat(self, prompt: str) -> str:
         body = {"model": self.model, "messages": [{"role": "user", "content": prompt}], "temperature": 0.7}
-        headers = {"content-type": "application/json"}
+        headers = {"content-type": "application/json", "user-agent": "quiver/0.3"}
         if self.key:
             headers["authorization"] = f"Bearer {self.key}"
         for attempt in range(5):
