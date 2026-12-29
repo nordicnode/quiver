@@ -2,6 +2,14 @@
 
 Living report, updated as work lands. Newest first.
 
+## 2026-12-29 (evening): handoff
+
+Development is being handed to another coding agent. Current state, measured results and the
+ordered to-do list are in `docs/HANDOFF.md`; agent rules are in `AGENTS.md`. Merged today
+after the entries below: e2e-fixes (locked state files, clean CLI errors, explicit expand
+egress), real-server-fixes (no empty loadouts, CLI snapshot, download progress), usage lane,
+gateway and proxy audit fixes. 259 tests pass.
+
 ## 2026-12-29: neutral branch (no default provider, capability detection, honest ToolBench)
 
 **Done**
