@@ -126,6 +126,10 @@ def load_config(path: str | Path | None) -> Config:
     raw = _expand(yaml.safe_load(Path(path).read_text()) or {})
     servers = []
     for name, spec in (raw.get("servers") or {}).items():
+        name = str(name)
+        if "__" in name or name.startswith("_") or name.endswith("_"):
+            raise ValueError(f"server name {name!r}: '__' separates server and tool in tool names "
+                             "(server__tool), so a server name can't contain it or start or end with '_'")
         spec = spec or {}
         servers.append(
             ServerConfig(

@@ -1,14 +1,13 @@
 """Tool-poisoning screen and the sanitised model view (bug audit #3)."""
 
 import pytest
+from fakes import FakeServer
 
 from quiver.catalog import ToolRecord
 from quiver.config import Config, Settings
 from quiver.gateway import Gateway
 from quiver.security import model_view, normalise, register_detector, screen, visible_prose
 from quiver.usage import UsageStore
-
-from fakes import FakeServer
 
 
 def _rec(**kw):
