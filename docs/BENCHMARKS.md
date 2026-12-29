@@ -66,7 +66,20 @@ Expect the gap to widen with bigger fleets. At 64 tools, "all tools" still fits.
 results show accuracy and cost getting worse as tool counts grow, and expose-all is
 infeasible at several hundred tools (Alibaba, arXiv 2607.15593).
 
-**Model: NVIDIA Nemotron 3.5 Super (free, via Kilo AI Gateway)**: in progress. The free
-tier rate-limits hard, and the script resumes where it stopped.
+**Model: NVIDIA Nemotron 3.5 Super (free, via Kilo AI Gateway)**, blind set, 23 tasks, 2026-12-29:
+
+| Setup | Solved | Avg input tokens per task | Avg turns |
+|---|---|---|---|
+| all tools | 91% | 53,516 | 7.3 |
+| search gateway | 96% | 7,960 | 6.1 |
+| **Quiver** | **91%** | **11,278** | **6.7** |
+
+Quiver matches all tools on accuracy with 79% fewer input tokens. Unlike the free-ai run,
+the plain search gateway did slightly better here (96% vs 91%, one task out of 23) and used
+fewer tokens, so this run does not show Quiver beating search on accuracy. Both Quiver
+misses look like model behaviour: in one it searched Jira instead of creating the ticket
+before assigning it, and in the other it ran ad-hoc queries and file reads instead of
+calling the explain-query tool. I did not confirm whether that tool was in the loadout.
+With 23 tasks, one task is 4 points, so differences this small are noise.
 
 Raw rows: `evals/agent_blind.jsonl`.

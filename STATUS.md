@@ -26,7 +26,7 @@ Living report, updated as work lands. Newest first.
 **Measured** (blind set, committed before tuning)
 - Every needed tool in a 5-tool loadout: 88% (plain keyword search: 48%).
 - 8 tools: 92% (52%). 3 tools: 60% (36%).
-- Agent benchmark: see docs/BENCHMARKS.md.
+- Agent benchmark, Nemotron 3.5 Super (free), 23 blind tasks: Quiver 91% at 11.3k input tokens, all tools 91% at 53.5k, search gateway 96% at 8.0k. Search matched or beat Quiver on accuracy here; details in docs/BENCHMARKS.md.
 
 **Decisions**
 - Reranker off by default: no gain once example requests are on (dev set 90% at 5 tools
