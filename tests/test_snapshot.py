@@ -1,10 +1,13 @@
 """The CLI catalog snapshot: one-shot searches reuse tool lists instead of starting servers."""
 
 import json
+import multiprocessing as mp
 import os
+import sys
 
 from fakes import FakeServer
 
+from quiver.catalog import ToolRecord
 from quiver.config import Config, ServerConfig, Settings
 from quiver.gateway import Gateway
 from quiver.snapshot import Snapshot, SnapshotPool, server_key, snapshot_path
@@ -140,3 +143,85 @@ def test_secrets_are_not_written(tmp_path):
     snap.put(cfg, [])
     snap.save("k", {"s"})
     assert "sk-secret" not in (tmp_path / "s.json").read_text()
+
+
+def test_two_writers_merge_their_entries(tmp_path):
+    path = tmp_path / "catalog-snapshot.json"
+    gh, docs = ServerConfig(name="gh", command="gh-mcp"), ServerConfig(name="docs", command="docs-mcp")
+    a, b = Snapshot(path), Snapshot(path)  # both loaded before either saved
+    a.put(gh, [])
+    b.put(docs, [])
+    a.save("screen", {"gh", "docs"})
+    b.save("screen", {"gh", "docs"})
+    data = Snapshot(path).data
+    assert set(data["servers"]) == {"gh", "docs"}
+    assert data["screen"] == "screen"
+
+
+def test_newer_observation_wins_for_the_same_server(tmp_path):
+    path = tmp_path / "catalog-snapshot.json"
+    cfg = ServerConfig(name="gh", command="gh-mcp")
+    older, newer = Snapshot(path), Snapshot(path)
+    newer.put(cfg, [], now=200.0)
+    older.put(cfg, [], now=100.0)
+    newer.save("screen", {"gh"})
+    older.save("screen", {"gh"})  # saves last, but its observation is older
+    assert Snapshot(path).data["servers"]["gh"]["fetched"] == 200.0
+
+
+def _snapshot_writer(path, wid, rounds, keep, start):
+    from quiver.snapshot import Snapshot
+
+    start.wait()
+    for i in range(rounds):
+        name = f"w{wid}_s{i}"
+        snap = Snapshot(path)  # a fresh process view each round, like a CLI run
+        snap.put(ServerConfig(name=name, command="x"), [ToolRecord(name, "t", "d")])
+        snap.save("screen", keep)
+
+
+def test_concurrent_process_writers_keep_every_server(tmp_path):
+    workers, rounds = 4, 10
+    data_dir = tmp_path / "data"
+    path = data_dir / "catalog-snapshot.json"
+    keep = {f"w{w}_s{i}" for w in range(workers) for i in range(rounds)}
+    ctx = mp.get_context("spawn" if sys.platform == "win32" else "fork")
+    start = ctx.Event()
+    procs = [ctx.Process(target=_snapshot_writer, args=(path, w, rounds, keep, start)) for w in range(workers)]
+    for p in procs:
+        p.start()
+    start.set()
+    for p in procs:
+        p.join(60)
+    assert [p.exitcode for p in procs] == [0] * workers  # nobody crashed on a shared temp file
+    data = json.loads(path.read_text())
+    assert set(data["servers"]) == keep
+    assert data["screen"] == "screen"
+    if sys.platform != "win32":
+        assert oct(data_dir.stat().st_mode & 0o777) == "0o700"
+        assert oct(path.stat().st_mode & 0o777) == "0o600"
+        assert oct((data_dir / (path.name + ".lock")).stat().st_mode & 0o777) == "0o600"
+    assert not [f for f in os.listdir(data_dir) if f.endswith(".tmp")]
+
+
+def test_snapshot_file_and_dir_are_private(tmp_path):
+    data_dir = tmp_path / "data"
+    path = data_dir / "catalog-snapshot.json"
+    snap = Snapshot(path)
+    snap.put(ServerConfig(name="s", command="x"), [])
+    snap.save("k", {"s"})
+    if sys.platform != "win32":
+        assert oct(data_dir.stat().st_mode & 0o777) == "0o700"
+        assert oct(path.stat().st_mode & 0o777) == "0o600"
+        assert oct((data_dir / (path.name + ".lock")).stat().st_mode & 0o777) == "0o600"
+    assert not [f for f in os.listdir(data_dir) if f.endswith(".tmp")]
+
+
+def test_save_replaces_a_wrong_format_file(tmp_path):
+    path = tmp_path / "catalog-snapshot.json"
+    path.write_text('{"format": 99, "servers": {"old": {}}}')
+    snap = Snapshot(path)
+    snap.put(ServerConfig(name="s", command="x"), [])
+    snap.save("k", {"s"})
+    data = json.loads(path.read_text())
+    assert data["format"] == 1 and set(data["servers"]) == {"s"}
