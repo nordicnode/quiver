@@ -43,6 +43,14 @@ def make_retriever(dense: str | None):
     return HybridRetriever(DenseIndex(FastEmbedder(dense, cache_dir=str(WT.parent / "quiver" / ".cache" / "fe"))))
 
 
+def _need_bucket(n: int) -> str:
+    return str(n) if n < 4 else "4+"
+
+
+def _demo_bucket(n: int) -> str:
+    return str(n) if n < 3 else "3+"
+
+
 def toolret(sets, data: Path, dense: str | None, out: dict) -> None:
     for task, limit, offset in sets:
         t0 = time.time()
@@ -55,31 +63,54 @@ def toolret(sets, data: Path, dense: str | None, out: dict) -> None:
         retr.build(recs)
         pl = Planner(cat, retr)
         cells = {}
-        by_need: dict[str, dict[str, float]] = {}
+        per_k: dict[int, list[tuple[bool, float, int]]] = {5: [], 10: []}
         empty = 0
         for k in (5, 10):
             comp = rec = 0.0
-            buckets: dict[str, list[float]] = {}
             for q, need in queries:
                 got = [by_q[p.tool] for p in pl.plan(q, max_tools=k)]
                 empty += k == 5 and not got
                 c, r = score(got, need)
                 comp += c
                 rec += r
-                label = f"{min(len(need), 3)}{'+' if len(need) >= 3 else ''}"
-                b = buckets.setdefault(label, [0.0, 0])
-                b[0] += c
-                b[1] += 1
+                per_k[k].append((c, r, len(need)))
             cells[k] = (100 * comp / len(queries), 100 * rec / len(queries))
-            by_need[str(k)] = {label: round(100 * c / n, 1) for label, (c, n) in sorted(buckets.items())}
+        by_need = {}
+        for bucket in ("1", "2", "3", "4+"):
+            idx = [i for i, (_, need) in enumerate(queries) if _need_bucket(len(need)) == bucket]
+            if not idx:
+                continue
+            by_need[bucket] = {
+                "n": len(idx),
+                "c5": 100 * sum(per_k[5][i][0] for i in idx) / len(idx),
+                "c10": 100 * sum(per_k[10][i][0] for i in idx) / len(idx),
+                "r5": 100 * sum(per_k[5][i][1] for i in idx) / len(idx),
+                "r10": 100 * sum(per_k[10][i][1] for i in idx) / len(idx),
+            }
         name = f"{task}{'@' + str(offset) if offset else ''}"
         out[name] = {"c5": cells[5][0], "c10": cells[10][0], "r5": cells[5][1], "r10": cells[10][1],
                      "n": len(queries), "empty": empty, "by_need": by_need}
-        split = " ".join(f"{label}:{by_need['5'][label]:.1f}/{by_need['10'][label]:.1f}"
-                         for label in sorted(by_need["5"]))
         print(f"  {name:22} C@5 {cells[5][0]:5.1f}  C@10 {cells[10][0]:5.1f}  R@5 {cells[5][1]:5.1f}  "
-              f"R@10 {cells[10][1]:5.1f}  empty {empty:3d}  ({len(recs)} tools, {time.time() - t0:.0f}s)  "
-              f"by need @5/@10 {split}", flush=True)
+              f"R@10 {cells[10][1]:5.1f}  empty {empty:3d}  ({len(recs)} tools, {time.time() - t0:.0f}s)",
+              flush=True)
+        for bucket, cell in by_need.items():
+            print(f"    need {bucket:2} (n={cell['n']:3}): C@5 {cell['c5']:5.1f}  C@10 {cell['c10']:5.1f}  "
+                  f"R@5 {cell['r5']:5.1f}  R@10 {cell['r10']:5.1f}", flush=True)
+
+
+def _demo_loadouts(tasks, dense: str | None, k: int) -> list[list[str]]:
+    from quiver import evals
+    from quiver.planner import Planner
+
+    records = evals.demo_records_expanded(True)
+    cat = Catalog()
+    for r in records:
+        cat.add(r)
+    retr = make_retriever(dense)
+    retr.build(records)
+    planner = Planner(cat, retr, None)
+    planner.use_signals = True
+    return [[p.tool for p in planner.plan(t, max_tools=k)] for t, _ in tasks]
 
 
 def demo(dense: str | None, out: dict, dev: bool = False) -> None:
@@ -92,33 +123,26 @@ def demo(dense: str | None, out: dict, dev: bool = False) -> None:
     sets = ((("heldout", evals.HELDOUT), ("tuned", evals.TASKS)) if dev else
             (("blind", B1), ("blind2", BLIND2), ("blind3", BLIND3), ("blind4", BLIND4)))
     for name, tasks in sets:
-        records = evals.demo_records_expanded(True)
-        cat = Catalog()
-        for r in records:
-            cat.add(r)
-        retr = make_retriever(dense)
-        retr.build(records)
-        pl = Planner(cat, retr, None)
-        pl.use_signals = True
+        loadouts = {k: _demo_loadouts(tasks, dense, k) for k in (3, 5, 8)}
         row = {}
-        need_row: dict[str, dict[str, int]] = {}
         for k in (3, 5, 8):
-            comp = 0
-            buckets: dict[str, list[int]] = {}
-            for t, need in tasks:
-                got = {p.tool for p in pl.plan(t, max_tools=k)}
-                ok = all(n in got for n in need)
-                comp += ok
-                label = f"{min(len(need), 3)}{'+' if len(need) >= 3 else ''}"
-                b = buckets.setdefault(label, [0, 0])
-                b[0] += ok
-                b[1] += 1
-            row[k] = round(100 * comp / len(tasks))
-            need_row[str(k)] = {label: round(100 * c / n) for label, (c, n) in sorted(buckets.items())}
-        out[f"demo-{name}"] = row
-        out[f"demo-{name}-by-need"] = need_row
-        print(f"  demo {name:8} complete@3/5/8 {row[3]}/{row[5]}/{row[8]}  ({len(tasks)} tasks)  "
-              f"by need @5/@8 {need_row['5']} / {need_row['8']}", flush=True)
+            comp = sum(all(n in set(got) for n in need)
+                       for (_, need), got in zip(tasks, loadouts[k], strict=True))
+            row[str(k)] = round(100 * comp / len(tasks))
+        by_need = {}
+        for bucket in ("1", "2", "3+"):
+            idx = [i for i, (_, need) in enumerate(tasks) if _demo_bucket(len(need)) == bucket]
+            if not idx:
+                continue
+            by_need[bucket] = {"n": len(idx), **{
+                str(k): round(100 * sum(all(n in set(loadouts[k][i]) for n in tasks[i][1]) for i in idx)
+                              / len(idx))
+                for k in (3, 5, 8)}}
+        out[f"demo-{name}"] = {**row, "by_need": by_need}
+        print(f"  demo {name:8} complete@3/5/8 {row['3']}/{row['5']}/{row['8']}  ({len(tasks)} tasks)", flush=True)
+        for bucket, cell in by_need.items():
+            print(f"    need {bucket:2} (n={cell['n']:2}): complete@3/5/8 {cell['3']}/{cell['5']}/{cell['8']}",
+                  flush=True)
 
 
 def main() -> None:
