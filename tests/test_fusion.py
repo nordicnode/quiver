@@ -90,6 +90,11 @@ def test_learned_fusion_can_be_selected_by_environment(monkeypatch):
     assert _demo_planner().fusion == "learned"
 
 
+def test_rrf_stays_the_default_fusion(monkeypatch):
+    monkeypatch.delenv("QUIVER_FUSION", raising=False)
+    assert _demo_planner().fusion == "rrf"
+
+
 def test_training_script_extracts_feature_rows_and_labels():
     tf = _train_fusion()
     pl = tf.make_planner(evals.demo_records_expanded(True))
