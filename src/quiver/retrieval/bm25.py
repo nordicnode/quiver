@@ -41,8 +41,14 @@ class _Doc:
 
 
 class BM25Index:
-    def __init__(self, k1: float = 1.2, b: float = 0.75) -> None:
+    def __init__(self, k1: float = 1.2, b: float = 0.75, lexicon_mode: str | None = None) -> None:
+        import os
+
         self.k1, self.b = k1, b
+        # How request words that tools never use get bridged: "learned" (from each tool's
+        # example requests, see quiver.lexicon), "hand" (the old word list), or "none".
+        self.lexicon_mode = lexicon_mode or os.environ.get("QUIVER_LEXICON", "hand")
+        self.lexicon = None
         self._docs: list[_Doc] = []
         self._df: Counter = Counter()
         self._avgdl = 0.0
@@ -56,6 +62,15 @@ class BM25Index:
             self._docs.append(_Doc(r.qualified, tf, len(toks)))
             self._df.update(tf.keys())
         self._avgdl = (sum(d.length for d in self._docs) / len(self._docs)) if self._docs else 0.0
+        if self.lexicon_mode.startswith("learned"):
+            from quiver.lexicon import Lexicon, tool_text
+
+            pairs = [(ex, tool_text(r), r.server) for r in records for ex in r.expansions]
+            # A link must hold for at least two tools, so one tool's quirks never generalise.
+            lex = Lexicon.fit(pairs, min_count=2, min_lift=2.0, top=4, min_df=2) if pairs else Lexicon()
+            if self.lexicon_mode == "learned+shipped":
+                lex = Lexicon.shipped().merged(lex)
+            self.lexicon = lex
 
     def _idf(self, term: str) -> float:
         n = len(self._docs)
@@ -67,11 +82,15 @@ class BM25Index:
         weights: dict[str, float] = {}
         for t in q:
             weights[t] = weights.get(t, 0.0) + 1.0
-        if expand:
+        if expand and self.lexicon_mode == "hand":
             # Lexicon expansions count half as much as the user's own words.
             for t in tokenize(expand_query(query))[len(q):]:
                 if t not in weights:
                     weights[t] = 0.5
+        elif expand and self.lexicon is not None:
+            for t, w in self.lexicon.expand(query).items():
+                if t not in weights:
+                    weights[t] = 0.5 * w
         if not weights or not self._docs:
             return []
         scores: list[tuple[str, float]] = []

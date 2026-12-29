@@ -14,6 +14,7 @@ It also mines repeated call sequences, which become shortcut (macro) suggestions
 from __future__ import annotations
 
 import itertools
+import json
 import sqlite3
 import threading
 import time
@@ -33,6 +34,10 @@ CREATE TABLE IF NOT EXISTS queries (
   id INTEGER PRIMARY KEY, ts REAL NOT NULL, session TEXT NOT NULL, query TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS queries_session ON queries(session, id);
+CREATE TABLE IF NOT EXISTS flows (
+  producer TEXT NOT NULL, consumer TEXT NOT NULL, param TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (producer, consumer, param)
+);
 CREATE TABLE IF NOT EXISTS learned (
   tool TEXT NOT NULL, query TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (tool, query)
 );
@@ -53,6 +58,9 @@ class UsageStore:
         if "project" not in cols:  # upgrade a v0.1 database
             self._db.execute("ALTER TABLE calls ADD COLUMN project TEXT NOT NULL DEFAULT ''")
         self._lock = threading.Lock()
+        # Values each session's tools returned recently: value -> tool that returned it.
+        self._seen: dict[str, dict[str, str]] = {}
+        self.flow_version = 0  # bumps whenever a new data flow is learned
 
     # ---------- writes ----------
     def record_query(self, session: str, query: str) -> None:
@@ -62,8 +70,33 @@ class UsageStore:
             )
             self._db.commit()
 
-    def record_call(self, session: str, tool: str, ok: bool, result_bytes: int = 0, ms: int = 0) -> None:
+    def record_call(self, session: str, tool: str, ok: bool, result_bytes: int = 0, ms: int = 0,
+                    arguments: dict | None = None, result: object = None) -> None:
+        """Log a call. With ``arguments`` and ``result``, also learn real data flow: when an
+        argument value is one a previous tool in this session returned, that tool is where
+        this parameter comes from (``slack_search_messages`` -> ``thread_ts``)."""
         with self._lock:
+            seen = self._seen.setdefault(session, {})
+            for param, value in (arguments or {}).items():
+                key = _flow_key(value)
+                producer = seen.get(key) if key else None
+                if producer and producer != tool:
+                    self._db.execute(
+                        "INSERT INTO flows(producer, consumer, param, n) VALUES (?,?,?,1) "
+                        "ON CONFLICT(producer, consumer, param) DO UPDATE SET n=n+1",
+                        (producer, tool, param),
+                    )
+                    self.flow_version += 1
+            if ok and result is not None:
+                for v in _scalars(result):
+                    key = _flow_key(v)
+                    if key:
+                        seen[key] = tool
+                if len(seen) > 5000:  # keep the newest values
+                    for k in list(seen)[: len(seen) - 5000]:
+                        del seen[k]
+            if len(self._seen) > 200:
+                self._seen.pop(next(iter(self._seen)))
             self._db.execute(
                 "INSERT INTO calls(ts, session, tool, ok, result_bytes, ms, project) VALUES (?,?,?,?,?,?,?)",
                 (time.time(), session, tool, int(ok), result_bytes, ms, self.project),
@@ -83,6 +116,14 @@ class UsageStore:
             self._db.commit()
 
     # ---------- reads ----------
+    def flow_producers(self, consumer: str, param: str) -> list[tuple[str, int]]:
+        """Tools whose output has actually been passed into ``consumer``'s ``param``."""
+        rows = self._db.execute(
+            "SELECT producer, n FROM flows WHERE consumer=? AND param=? ORDER BY n DESC, producer",
+            (consumer, param),
+        ).fetchall()
+        return [(r[0], r[1]) for r in rows]
+
     def _sessions(self, limit: int = 500) -> list[list[str]]:
         rows: list = []
         if self.project:
@@ -191,3 +232,41 @@ class UsageStore:
 def _contains(h: tuple, g: tuple) -> bool:
     n = len(g)
     return any(h[i : i + n] == g for i in range(len(h) - n + 1))
+
+
+def _scalars(obj: object, depth: int = 0):
+    """Every string and number inside a tool result (MCP content blocks, JSON text, or
+    structured content)."""
+    if depth > 8:
+        return
+    if isinstance(obj, dict):
+        if obj.get("type") == "text" and isinstance(obj.get("text"), str):
+            text = obj["text"]
+            try:
+                yield from _scalars(json.loads(text), depth + 1)
+            except ValueError:
+                yield text
+            return
+        for v in obj.values():
+            yield from _scalars(v, depth + 1)
+    elif isinstance(obj, list):
+        for v in obj[:500]:
+            yield from _scalars(v, depth + 1)
+    elif isinstance(obj, bool):
+        return
+    elif isinstance(obj, (str, int, float)):
+        yield obj
+
+
+def _flow_key(value: object) -> str | None:
+    """Values distinctive enough to trace: IDs, keys, timestamps, names. Short words and
+    small numbers ("ok", 1, 2) would link unrelated calls."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return str(value) if abs(value) >= 100 else None
+    if isinstance(value, str):
+        v = value.strip()
+        if 3 <= len(v) <= 200 and "\n" not in v:
+            return v
+    return None

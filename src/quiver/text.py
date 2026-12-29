@@ -90,15 +90,22 @@ PHRASES: list[tuple[re.Pattern, str]] = [
     (re.compile(r"\b(?:log|sign)\s*(?:in|into|on)\b", re.IGNORECASE), "fill form type login"),
     (re.compile(r"\bfrom\s+\S+\s+to\s+\S+", re.IGNORECASE), "edit replace change"),
     (re.compile(r"\bhow (?:many|much|often)\b", re.IGNORECASE), "count query"),
+    (re.compile(r"\b(?:tell|show|give|let)\s+(?:me|us)\b", re.IGNORECASE), "read get content snapshot"),
     (re.compile(r"\bcatch (?:me |us )?up\b|\bwhat did .{1,40}\bsay\b|\bwhat (?:people|everyone) said\b", re.IGNORECASE),
      "channel history recent messages"),
 ]
 
 
+_TO_ME = re.compile(r"\b(?:tell|show|give|let)\s+(?:me|us)\b(?:\s+know)?", re.IGNORECASE)
+
+
 def expand_query(text: str) -> str:
     """Append lexicon expansions for everyday action words and phrases found in ``text``."""
     extra = [e for rx, e in PHRASES if rx.search(text)]
-    for raw in _WORD.findall(split_identifier(text)):
+    # "tell me", "show me", "let me know" ask Quiver's user for an answer, not for a message
+    # to someone else: drop them before the word lexicon reads "tell" as "post a message".
+    words_text = _TO_ME.sub(" ", text)
+    for raw in _WORD.findall(split_identifier(words_text)):
         e = LEXICON.get(raw.lower())
         if e:
             extra.append(e)

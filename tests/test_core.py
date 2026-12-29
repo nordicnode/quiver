@@ -156,3 +156,28 @@ def test_project_scoped_usage(tmp_path):
         set(UsageStore(db, project="game").favourites(2)) == {"filesystem__read_file", "shell__run_command"}
     assert dict(UsageStore(db, project="store").next_steps("postgres__query"))["slack__slack_post_message"] == 1.0
     assert UsageStore(db, project="store").next_steps("filesystem__read_file") == []
+
+
+def test_learns_data_flow_from_outputs():
+    """A value returned by one tool and passed into another's parameter teaches Quiver
+    where that parameter comes from, beating the schema guess."""
+    from quiver.catalog import Catalog, ToolRecord
+    from quiver.signals import producers_for
+    from quiver.usage import UsageStore
+
+    cat = Catalog()
+    consumer = ToolRecord(server="s", name="get_thing", description="Get a thing.",
+                          input_schema={"type": "object", "properties": {"thing_id": {"type": "string"}},
+                                        "required": ["thing_id"]})
+    lister = ToolRecord(server="s", name="list_things", description="List things.", input_schema={})
+    finder = ToolRecord(server="s", name="find_widgets", description="Find widgets.", input_schema={})
+    for r in (consumer, lister, finder):
+        cat.add(r)
+    assert producers_for(consumer, "thing_id", cat)[0].name == "list_things"
+    u = UsageStore()
+    result = {"content": [{"type": "text", "text": '[{"name": "w", "token": "abc-123"}]'}]}
+    u.record_call("s1", "s__find_widgets", True, arguments={}, result=result)
+    u.record_call("s1", "s__get_thing", True, arguments={"thing_id": "abc-123"}, result={})
+    observed = [p for p, _ in u.flow_producers("s__get_thing", "thing_id")]
+    assert observed == ["s__find_widgets"]
+    assert producers_for(consumer, "thing_id", cat, observed=observed)[0].name == "find_widgets"

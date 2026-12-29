@@ -35,6 +35,9 @@ Rules:
 - Vary the wording a lot: synonyms, slang, goals instead of actions, short and long, with and without the app's name.
 - Each request must only make sense for THIS tool, not its neighbours.
 - Never use the tool's own name.
+- Make at least a third of them bigger tasks where this tool is only ONE step, worded by
+  the goal rather than the action ("open the pricing page and tell me what Pro costs" for a
+  tool that reads the page; "move my 3pm to Friday" for a tool that lists events first).
 Reply with JSON only: {{"<tool name>": ["request", ...], ...}}
 
 Tools:
@@ -103,20 +106,39 @@ class Expander:
         return {k: [str(x) for x in v if isinstance(x, str)] for k, v in data.items() if isinstance(v, list)}
 
     def key_for(self, r: ToolRecord) -> str:
-        return f"{r.qualified}:{r.fingerprint()}"
+        # Keyed on what the tool *does* (its name and description), not its full schema: a
+        # reworded parameter doc should not throw away examples that are still right.
+        import hashlib
+
+        h = hashlib.sha256(f"{r.server}\0{r.name}\0{r.description or ''}".encode()).hexdigest()[:16]
+        return f"{r.qualified}:{h}"
+
+    def _lookup(self, r: ToolRecord) -> list[str] | None:
+        ex = self.cache.get(self.key_for(r))
+        if ex:
+            return ex
+        # Same tool, older key (cache written by an earlier version, or the description was
+        # touched up): still far better than nothing until `quiver expand` refreshes it.
+        prefix = f"{r.qualified}:"
+        for k, v in self.cache.items():
+            if k.startswith(prefix) and v:
+                return v
+        return None
 
     def apply(self, records: list[ToolRecord]) -> int:
         """Attach cached expansions; returns how many tools have them."""
         n = 0
         for r in records:
-            ex = self.cache.get(self.key_for(r))
+            ex = self._lookup(r)
             if ex:
                 r.expansions = ex[: self.per_tool]
                 n += 1
         return n
 
-    def generate(self, records: list[ToolRecord], progress=None) -> int:
-        todo = [r for r in records if self.key_for(r) not in self.cache]
+    def generate(self, records: list[ToolRecord], progress=None, refresh: bool = False) -> int:
+        """Write examples for tools that have none (``refresh``: also for tools whose
+        description changed since their examples were written)."""
+        todo = [r for r in records if (self.key_for(r) not in self.cache if refresh else self._lookup(r) is None)]
         done = 0
         for i in range(0, len(todo), self.batch):
             chunk = todo[i : i + self.batch]

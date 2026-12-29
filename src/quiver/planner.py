@@ -15,6 +15,7 @@ Every pick carries its reasons, so ``explain=True`` shows why a tool is in the l
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 
@@ -99,6 +100,8 @@ class Planner:
         self.floor = floor
         self.whole_lead = 1
         self.step_gate = 20
+        self.carry_app = True
+        self.action_words = os.environ.get("QUIVER_ACTIONS", "hand")
         self.merge_steps = True
         self.whole_first = True
         self.use_signals = True
@@ -109,11 +112,12 @@ class Planner:
         self.usage = usage
 
     def actions(self) -> set[str]:
-        """Words that ask for something: the first word of every tool name in the catalog
-        ("list", "book", "cancel", ...) plus the lexicon's everyday verbs ("tell", "fix")."""
+        """Words that ask for something, learned from the catalog: the first word of every
+        tool name ("list", "book", "cancel") and of every example request ("bounce",
+        "ping", "catch"), which is how people actually start a request."""
         key = (id(self.catalog), len(self.catalog))
         if getattr(self, "_actions_key", None) != key:
-            from quiver.text import LEXICON, split_identifier
+            from quiver.text import split_identifier
 
             words: set[str] = set()
             for rec in self.catalog:
@@ -121,10 +125,17 @@ class Planner:
                 toks = [t for t in toks if t not in tokenize(rec.server)] or toks
                 if toks:
                     words.add(toks[0])
-            for w in LEXICON:
-                words.update(tokenize(w))
+                for ex in rec.expansions:
+                    first = tokenize(ex)
+                    if first:
+                        words.add(first[0])
+            if self.action_words == "hand":
+                from quiver.text import LEXICON
+
+                for w in LEXICON:
+                    words.update(tokenize(w))
+                words.update(tokenize(COMMON_VERBS))
             words -= {"get"} if len(words) > 3 else set()
-            words.update(tokenize(COMMON_VERBS))
             self._actions, self._actions_key = words, key
         return self._actions
 
@@ -136,14 +147,16 @@ class Planner:
         return self._vocab
 
     def _producers(self, rec, param: str, task: str):
-        from quiver.signals import names_something
+        from quiver.signals import catalog_words, names_something
 
-        key = (rec.qualified, param, names_something(task), id(self.catalog), len(self.catalog))
+        key = (rec.qualified, param, names_something(task, catalog_words(self.catalog)), id(self.catalog), len(self.catalog),
+               getattr(self.usage, "flow_version", 0))
         cache = self.__dict__.setdefault("_prod_cache", {})
         if key not in cache:
             if len(cache) > 5000:
                 cache.clear()
-            cache[key] = producers_for(rec, param, self.catalog, task)
+            observed = [p for p, _ in self.usage.flow_producers(rec.qualified, param)] if self.usage else None
+            cache[key] = producers_for(rec, param, self.catalog, task, observed)
         return cache[key]
 
     def _entity_apps(self, entities: dict) -> dict[str, int]:
@@ -202,11 +215,18 @@ class Planner:
         own = [self.vocab().affinity(i) if self.use_signals else {} for i in intents]
         claimed = set().union(*own) if own else set()
         per_intent: list[list[tuple[str, float]]] = []
+        prev_server = None
         for intent, mine in zip(intents, own, strict=True):
-            # (Inherited at a lower weight, since the app may belong to another step.)
             inherit = {} if (not mine and claimed and len(intents) > 1) else task_aff
+            if self.use_signals and self.carry_app and not mine and not claimed and prev_server:
+                # No step names an app: a follow-on step ("...and tell me the top story")
+                # most likely continues in the app the previous step landed in.
+                inherit = {prev_server: 1}
             ents = extract_entities(intent) if self.use_signals else {}
-            per_intent.append([(k, s) for k, s in self._search(intent, inherit, ents) if k not in exclude])
+            res = [(k, s) for k, s in self._search(intent, inherit, ents) if k not in exclude]
+            per_intent.append(res)
+            if res and (r0 := self.catalog.get(res[0][0])):
+                prev_server = r0.server
         whole_wide = [(k, s) for k, s in self._search(task, task_aff, entities, limit=40) if k not in exclude]
         whole = whole_wide[:15]
         # A step's pick must also make sense for the request as a whole (be in its wider

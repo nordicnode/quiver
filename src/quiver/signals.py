@@ -128,7 +128,8 @@ def affordance(rec: ToolRecord, entities: dict[str, list[str]]) -> int:
 
 # ---------------------------------------------------------------- prerequisites
 
-ID_ALIASES = {"thread": "messages", "ts": "messages", "sha": "commits", "ref": "branches", "run": "runs workflow"}
+# Words that describe *that* a value is an identifier, not *what* it identifies.
+ID_WORDS = set(tokenize("id ids identifier unique number key exact target reference format value e g the of in"))
 ID_PARAM = re.compile(r"(?:^|_)(id|key|ts|ref|number|sha|cursor)$")
 PRODUCER_PREFIX = ("list", "search", "get", "find", "snapshot", "describe", "query")
 
@@ -143,30 +144,74 @@ def _is_producer(rec: ToolRecord) -> bool:
     return any(t.startswith(PRODUCER_PREFIX) for t in toks[:2]) or rec.read_only is True
 
 
-_PROPER = re.compile(r"(?<![.!?]\s)(?<!^)\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*|['\"][^'\"]{2,40}['\"]")
+_WORDS_CACHE: dict[tuple[int, int], frozenset[str]] = {}
 
 
-def names_something(text: str) -> bool:
-    """True when the request names a specific thing by its name ("Breaking Bad", "Priya",
-    "the 'billing' repo"): its ID is then found by searching for that name."""
-    return bool(_PROPER.search(text.strip()))
+def catalog_words(catalog: Catalog) -> frozenset[str]:
+    """Lowercase words of every server and tool name in the catalog."""
+    key = (id(catalog), len(catalog))
+    if key not in _WORDS_CACHE:
+        if len(_WORDS_CACHE) > 8:
+            _WORDS_CACHE.clear()
+        words: set[str] = set()
+        for r in catalog:
+            words.update(w.lower() for w in split_identifier(f"{r.server} {r.name}").split())
+        _WORDS_CACHE[key] = frozenset(words)
+    return _WORDS_CACHE[key]
 
 
-def producers_for(rec: ToolRecord, param: str, catalog: Catalog, text: str = "") -> list[ToolRecord]:
-    """Read tools on the same server likely to output ``param`` for ``rec``."""
-    by_name = names_something(text) if text else False
+def names_something(text: str, known: set[str] | frozenset[str] = frozenset()) -> bool:
+    """True when the request names a specific thing ("Breaking Bad", "Priya", "the 'billing'
+    repo"), whose ID is then found by searching for that name rather than by listing.
+
+    A name is a quoted phrase, or a capitalised word that does not start a sentence and is
+    not one of the catalog's own words (``known``: server and tool vocabulary, so "Slack"
+    or "GitHub" never count as naming a thing).
+    """
+    words = text.split()
+    sentence_start = True
+    for i, raw in enumerate(words):
+        core = raw.strip("()[]{}<>,;:!?")
+        if len(core) >= 4 and core[0] in "'\"" and core[-1] == core[0]:
+            return True
+        if i + 1 < len(words) and core[:1] in "'\"" and any(w.rstrip(",.;:!?").endswith(core[0]) for w in words[i + 1:i + 6]):
+            return True
+        bare = core.strip("'\".")
+        if (not sentence_start and len(bare) > 1 and bare[0].isupper() and bare[1:].islower()
+                and bare.isalpha() and bare.lower() not in known):
+            return True
+        sentence_start = raw.endswith((".", "!", "?", ":"))
+    return False
+
+
+def producers_for(rec: ToolRecord, param: str, catalog: Catalog, text: str = "",
+                  observed: list[str] | None = None) -> list[ToolRecord]:
+    """Tools likely to output ``param`` for ``rec``.
+
+    ``observed`` (from usage memory) lists tools whose output has really been passed into
+    this parameter; that evidence wins. Otherwise the schemas decide: same-server readers
+    that need no ID of their own, matched on what the parameter's name and documentation
+    say it identifies.
+    """
+    if observed:
+        found = [r for q in observed if (r := catalog.get(q)) is not None]
+        if found:
+            return found
+    by_name = names_something(text, catalog_words(catalog)) if text else False
     base = re.sub(ID_PARAM, "", param.lower())
     noun = set(tokenize(base)) - GENERIC
-    # What an ID names when its own word doesn't say: a Slack thread_ts is a message's
-    # timestamp, a sha is a commit's, a git ref is a branch.
-    alias = ID_ALIASES.get(base.strip("_")) or ID_ALIASES.get(param.lower())
-    if alias:
-        noun |= set(tokenize(alias))
+    # What the ID names, in the server's own words: "thread_ts" is "the timestamp of the
+    # parent message", "ref" is "element reference from the page snapshot". These nouns
+    # count too, so no alias table is needed.
+    prop = ((rec.input_schema or {}).get("properties") or {}).get(param) or {}
+    described = set(tokenize(str(prop.get("description") or ""))) - ID_WORDS - set(tokenize(rec.server))
+    described -= {t for t in described if t.isdigit()}
+    noun |= described
     candidates = [r for r in catalog if r.server == rec.server and r.qualified != rec.qualified and _is_producer(r)]
     scored = []
     for r in candidates:
-        # A reader that itself needs the ID we are looking for cannot produce it.
-        if param in required_ids(r):
+        # A reader that itself needs an ID would only move the problem: it is not a source.
+        if required_ids(r):
             continue
         rt = set(tokenize(f"{r.name} {r.description}"))
         overlap = len(noun & rt) if noun else 0
@@ -182,8 +227,6 @@ def producers_for(rec: ToolRecord, param: str, catalog: Catalog, text: str = "")
             # A request that names the thing ("shows like Breaking Bad") finds its ID by search.
             if by_name and {"search", "find", "lookup"} & set(ntoks[:3]):
                 score += 2
-            if ID_PARAM.search(" ".join(required_ids(r))):
-                score -= 1
             scored.append((score, r.qualified, r))
     if not scored:
         # No reader names the ID's noun ("job_id", but the reader lists workflow *runs*):

@@ -109,9 +109,27 @@ READ_ONLY_PREFIXES = ("get", "list", "search", "read", "describe", "query", "exp
                       "slack_get", "slack_list", "slack_search", "jira_search", "jira_get", "browser_snapshot")
 
 
+# Identifier parameters as the real servers document them (GitHub MCP, Slack MCP, Playwright
+# MCP, Google Calendar MCP, mcp-atlassian, Sentry MCP). Quiver reads these to work out which
+# tool produces an ID, so the demo carries the real wording rather than blanks.
+PARAM_DOCS: dict[str, str] = {
+    "issue_number": "The number of the issue",
+    "pull_number": "The number of the pull request",
+    "job_id": "The unique identifier of the workflow job",
+    "channel_id": "The ID of the channel",
+    "thread_ts": "The timestamp of the parent message in the format '1234567890.123456'",
+    "ref": "Exact target element reference from the page snapshot",
+    "event_id": "ID of the event",
+    "issue_key": "Jira issue key (e.g. 'PROJ-123')",
+    "project_key": "The Jira project key (e.g. 'PROJ')",
+    "issue_id": "The ID of the Sentry issue",
+}
+
+
 def _schema(params: dict[str, tuple[str, str]], required: list[str]) -> dict[str, Any]:
     props: dict[str, Any] = {}
     for k, (t, d) in params.items():
+        d = d or PARAM_DOCS.get(k, "")
         p: dict[str, Any] = {"type": t}
         if t == A:
             p["items"] = {"type": "string"} if k not in ("files", "edits", "fields") else {"type": "object"}

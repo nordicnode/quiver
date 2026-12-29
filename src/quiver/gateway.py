@@ -228,7 +228,8 @@ class Gateway:
         nudge = self.loop_guard.check(session, rec.qualified, arguments or {}, raw.get("content", []), self.loadout)
         if nudge:
             result["content"] = result["content"] + [{"type": "text", "text": nudge}]
-        self.usage.record_call(session, rec.qualified, not raw.get("isError"), red.original_chars, ms)
+        self.usage.record_call(session, rec.qualified, not raw.get("isError"), red.original_chars, ms,
+                               arguments=arguments or {}, result=raw)
         if rec.qualified not in self.loadout and self.config.settings.expose == "loadout":
             self.loadout.append(rec.qualified)
             if self.on_loadout_change:
@@ -269,7 +270,8 @@ class Gateway:
         from quiver.signals import producers_for
 
         for p in missing:
-            prods = producers_for(rec, p, self.catalog)
+            observed = [q for q, _ in self.usage.flow_producers(rec.qualified, p)]
+            prods = producers_for(rec, p, self.catalog, observed=observed)
             if prods:
                 return prods[0].qualified
         return None
