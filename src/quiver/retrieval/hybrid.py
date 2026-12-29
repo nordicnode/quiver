@@ -38,7 +38,14 @@ class HybridRetriever:
             self.dense.build(records)
         if self.reranker:
             self.reranker.build(records)
-        self._names = {r.qualified: split_identifier(r.name).lower() for r in records}
+        # Exact-name bonus only for names specific enough to mean the tool itself: two words
+        # or more ("list issues"), never a lone common word ("search", "weather").
+        self._names = {r.qualified: n for r in records
+                       if len((n := split_identifier(r.name).lower()).split()) >= 2}
+
+    def prime(self, queries: list[str]) -> None:
+        if self.dense and hasattr(self.dense, "prime"):
+            self.dense.prime(queries)
 
     def search(self, query: str, limit: int = 15) -> list[tuple[str, float]]:
         paths = [self.bm25.search(query, self.depth)]

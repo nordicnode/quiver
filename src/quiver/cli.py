@@ -140,7 +140,9 @@ def cmd_proxy(args) -> None:
         def factory():
             return HybridRetriever(DenseIndex(emb))
 
-    proxy = LoadoutProxy(upstream=args.upstream, core=args.core, max_tools=args.k, retriever_factory=factory)
+    proxy = LoadoutProxy(upstream=args.upstream, core=args.core, max_tools=args.k, retriever_factory=factory,
+                         mode=args.mode)
+    print(f"mode: {proxy.mode}")
     print(f"Quiver proxy -> {proxy.upstream}  (set ANTHROPIC_BASE_URL=http://{args.host}:{args.port})")
     uvicorn.run(build_app(proxy), host=args.host, port=args.port, log_level="warning")
 
@@ -195,6 +197,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--port", type=int, default=8787)
     p.add_argument("-k", type=int, default=8, help="tools loaded per search")
     p.add_argument("--core", nargs="*", default=[], help="tool names that are never deferred")
+    p.add_argument("--mode", default="auto", choices=["auto", "native", "inline"],
+                   help="native: defer_loading + tool_reference (DeepSeek, Anthropic); "
+                        "inline: Quiver manages the tool list itself (any Anthropic-format endpoint)")
     p.add_argument("--dense", default="snowflake/snowflake-arctic-embed-m", help="embedding model, or '' for BM25 only")
     p.set_defaults(fn=cmd_proxy)
 

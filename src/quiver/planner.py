@@ -25,7 +25,7 @@ from quiver.text import tokenize
 from quiver.usage import UsageStore
 
 _SPLIT = re.compile(
-    r"(?:[.;!?\n]+|\bthen\b|\bafter that\b|\bafterwards\b|\bfinally\b|\balso\b|,\s*and\b|\band then\b|,)",
+    r"(?:[.;!?]+(?=\s|$)|\n+|\bthen\b|\bafter that\b|\bafterwards\b|\bfinally\b|\balso\b|,\s*and\b|\band then\b|,)",
     re.IGNORECASE,
 )
 _AND = re.compile(r"\band\b", re.IGNORECASE)
@@ -38,8 +38,18 @@ class Pick:
     reasons: list[str] = field(default_factory=list)
 
 
-def decompose(task: str, max_intents: int = 6) -> list[str]:
-    parts = [p.strip(" ,") for p in _SPLIT.split(task) if p and p.strip(" ,")]
+_ABBREV = re.compile(r"\b(Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|approx|No)\.", re.IGNORECASE)
+
+
+def decompose(task: str, max_intents: int = 6, actions: set[str] | None = None) -> list[str]:
+    """Split a request into the steps it asks for.
+
+    With ``actions`` (the action words of the catalog, see ``Planner.actions``), a fragment
+    that asks for nothing ("checking out on March 25th", "including Ginza") is a detail of
+    the step before it, not a step of its own, and is merged back into it.
+    """
+    text = _ABBREV.sub(lambda m: m.group(0)[:-1], task)
+    parts = [p.strip(" ,") for p in _SPLIT.split(text) if p and p.strip(" ,")]
     intents: list[str] = []
     for p in parts:
         # Split "X and Y" only when both halves are substantial.
@@ -49,6 +59,14 @@ def decompose(task: str, max_intents: int = 6) -> list[str]:
         else:
             intents.append(p)
     intents = [i for i in intents if len(tokenize(i)) >= 1]
+    if actions is not None and intents:
+        merged: list[str] = []
+        for i in intents:
+            if merged and not _has_action(i, actions):
+                merged[-1] = f"{merged[-1]}, {i}"
+            else:
+                merged.append(i)
+        intents = merged
     seen: set[str] = set()
     out = []
     for i in intents:
@@ -59,17 +77,56 @@ def decompose(task: str, max_intents: int = 6) -> list[str]:
     return out[:max_intents]
 
 
+COMMON_VERBS = (
+    "get make need want help add remove send open close check show find put bring take give keep let "
+    "look see tell ask say leave react reply post read write edit change fix move copy clone run start "
+    "stop restart kill build deploy ship merge commit push pull tag assign close resolve cancel book "
+    "schedule plan create delete drop insert update upload download install sort summarise summarize "
+    "compare count list search query explain review approve invite notify remind mark set turn play "
+    "pause skip buy order pay transfer convert translate calculate track monitor measure test record "
+    "save archive share print rename sign log catch pick choose recommend suggest inquire modify touch"
+)
+
+
+def _has_action(fragment: str, actions: set[str]) -> bool:
+    return bool(set(tokenize(fragment)) & actions)
+
+
 class Planner:
     def __init__(
         self, catalog: Catalog, retriever: HybridRetriever, usage: UsageStore | None = None, floor: float = 0.35
     ) -> None:
         self.floor = floor
+        self.whole_lead = 1
+        self.step_gate = 20
+        self.merge_steps = True
+        self.whole_first = True
         self.use_signals = True
         self._vocab: AppVocabulary | None = None
         self._vocab_key: tuple | None = None
         self.catalog = catalog
         self.retriever = retriever
         self.usage = usage
+
+    def actions(self) -> set[str]:
+        """Words that ask for something: the first word of every tool name in the catalog
+        ("list", "book", "cancel", ...) plus the lexicon's everyday verbs ("tell", "fix")."""
+        key = (id(self.catalog), len(self.catalog))
+        if getattr(self, "_actions_key", None) != key:
+            from quiver.text import LEXICON, split_identifier
+
+            words: set[str] = set()
+            for rec in self.catalog:
+                toks = tokenize(split_identifier(rec.name))
+                toks = [t for t in toks if t not in tokenize(rec.server)] or toks
+                if toks:
+                    words.add(toks[0])
+            for w in LEXICON:
+                words.update(tokenize(w))
+            words -= {"get"} if len(words) > 3 else set()
+            words.update(tokenize(COMMON_VERBS))
+            self._actions, self._actions_key = words, key
+        return self._actions
 
     def vocab(self) -> AppVocabulary:
         key = (id(self.catalog), len(self.catalog))
@@ -100,7 +157,7 @@ class Planner:
                 out[s] = out.get(s, 0) + 1
         return out
 
-    def _search(self, text: str, task_affinity: dict[str, int], entities: dict) -> list[tuple[str, float]]:
+    def _search(self, text: str, task_affinity: dict[str, int], entities: dict, limit: int = 15) -> list[tuple[str, float]]:
         base = self.retriever.search(text, 30)
         if not self.use_signals or not base:
             return base[:15]
@@ -131,13 +188,15 @@ class Planner:
         for w, ranking in paths:
             for rank, key in enumerate(ranking, 1):
                 fused[key] = fused.get(key, 0.0) + w / (k_rrf + rank)
-        return sorted(fused.items(), key=lambda x: (-x[1], x[0]))[:15]
+        return sorted(fused.items(), key=lambda x: (-x[1], x[0]))[:limit]
 
     def plan(self, task: str, max_tools: int = 8, exclude: set[str] | None = None) -> list[Pick]:
         exclude = exclude or set()
-        intents = decompose(task)
+        intents = decompose(task, actions=self.actions() if (self.use_signals and self.merge_steps) else None)
         entities = extract_entities(task) if self.use_signals else {}
         task_aff = self.vocab().affinity(task) if self.use_signals else {}
+        if hasattr(self.retriever, "prime"):
+            self.retriever.prime([task, *intents])  # one embedding batch for the whole plan
         # A step that names no app inherits the task's apps only when no other step names
         # one: in "find TODOs in the code and file a GitHub issue", GitHub belongs to step 2.
         own = [self.vocab().affinity(i) if self.use_signals else {} for i in intents]
@@ -148,7 +207,11 @@ class Planner:
             inherit = {} if (not mine and claimed and len(intents) > 1) else task_aff
             ents = extract_entities(intent) if self.use_signals else {}
             per_intent.append([(k, s) for k, s in self._search(intent, inherit, ents) if k not in exclude])
-        whole = [(k, s) for k, s in self._search(task, task_aff, entities) if k not in exclude]
+        whole_wide = [(k, s) for k, s in self._search(task, task_aff, entities, limit=40) if k not in exclude]
+        whole = whole_wide[:15]
+        # A step's pick must also make sense for the request as a whole (be in its wider
+        # ranking): stops a detail fragment ("checking out on March 25th") from claiming a slot.
+        gate = {k for k, _ in whole_wide[: self.step_gate]} if self.step_gate else None
 
         picks: dict[str, Pick] = {}
 
@@ -181,10 +244,13 @@ class Planner:
 
         multi = len(intents) > 1
         lists: list[tuple[str, list[tuple[str, float]]]] = []
+        if multi and self.whole_first:
+            # The whole request first: the most reliable single ranking. Then every step.
+            lists.append(("matches the whole task", whole))
         for idx, results in enumerate(per_intent):
             label = f"step {idx + 1}: {intents[idx][:60]}" if multi else "matches the task"
             lists.append((label, results))
-        if multi:
+        if multi and not self.whole_first:
             lists.append(("matches the whole task", whole))
 
         # 1. Learned from this user's history goes first: it is the strongest signal we have.
@@ -206,11 +272,20 @@ class Planner:
                     k, s = results[depth]
                     if depth >= 2 and s < self.floor * results[0][1]:
                         continue
+                    if gate is not None and multi and label != "matches the whole task" and k not in gate:
+                        continue
                     progressed = True
                     add(k, s if depth == 0 else s * 0.999, label)
                 if not progressed:
                     return
 
+        # The whole request's own top picks lead (it is the most reliable ranking), then
+        # every step's best, then every step's second best, and so on.
+        if multi:
+            lead = self.whole_lead if self.whole_lead >= 1 else max(1, round(self.whole_lead * max_tools))
+            for k, sc in whole[: int(lead)]:
+                if len(picks) < max_tools:
+                    add(k, sc, "matches the whole task")
         fill(range(1))
 
         fill(range(1, 2))

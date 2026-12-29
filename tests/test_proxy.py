@@ -54,3 +54,36 @@ def test_sse_shape():
                                        "usage": {"output_tokens": 3}}))
     assert events.startswith("event: message_start")
     assert "input_json_delta" in events and events.rstrip().endswith('{"type": "message_stop"}')
+
+
+async def test_inline_mode_loads_into_tool_list():
+    seen = []
+
+    async def upstream(body, headers):
+        seen.append(body)
+        names = [t["name"] for t in body["tools"]]
+        if len(seen) == 1:
+            assert names == [SEARCH_TOOL]  # nothing loaded yet: one small tool
+            return {"content": [{"type": "tool_use", "id": "s1", "name": SEARCH_TOOL,
+                                 "input": {"task": "restart the crashed docker container and tell slack"}}],
+                    "stop_reason": "tool_use"}
+        assert "docker__restart_container" in names and names[0] == SEARCH_TOOL
+        assert "Loaded:" in body["messages"][-1]["content"][0]["content"]
+        return {"content": [{"type": "tool_use", "id": "c1", "name": "docker__restart_container",
+                             "input": {"container": "web"}}], "stop_reason": "tool_use"}
+
+    proxy = LoadoutProxy(upstream="https://apihub.example.com/v1", transport=upstream)
+    assert proxy.mode == "inline"
+    body = {"tools": _client_tools(), "messages": [{"role": "user", "content": "restart web and tell slack"}]}
+    out = await proxy.messages(body)
+    assert out["content"][0]["name"] == "docker__restart_container"
+    # The next client turn keeps the loaded tools without searching again.
+    body2 = {**body, "messages": body["messages"] + [{"role": "assistant", "content": out["content"]}]}
+    seen.clear()
+
+    async def upstream2(b, h):
+        assert "docker__restart_container" in [t["name"] for t in b["tools"]]
+        return {"content": [{"type": "text", "text": "done"}], "stop_reason": "end_turn"}
+
+    proxy.transport = upstream2
+    assert (await proxy.messages(body2))["content"][0]["text"] == "done"

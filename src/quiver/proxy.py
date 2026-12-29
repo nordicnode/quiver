@@ -97,6 +97,7 @@ class LoadoutProxy:
         defer_threshold: int = 12,
         retriever_factory=HybridRetriever,
         transport=None,
+        mode: str = "auto",
     ) -> None:
         self.upstream = (upstream or os.environ.get("QUIVER_UPSTREAM", DEFAULT_UPSTREAM)).rstrip("/")
         self.api_key = api_key if api_key is not None else os.environ.get("QUIVER_UPSTREAM_KEY", "")
@@ -106,6 +107,12 @@ class LoadoutProxy:
         self.index = ToolIndex(retriever_factory)
         self.transport = transport  # for tests: an async callable(body, headers) -> dict
         self.stats = {"requests": 0, "searches": 0, "deferred_tools": 0}
+        # native: mark tools defer_loading and load with tool_reference (DeepSeek, Anthropic).
+        # inline: for endpoints that ignore defer_loading (they bill every tool anyway), send
+        #   only the search tool plus what has been loaded, and add loads to the list.
+        self.mode = mode if mode in ("native", "inline") else (
+            "native" if "deepseek" in self.upstream or "anthropic.com" in self.upstream else "inline")
+        self._loaded: dict[str, list[str]] = {}  # conversation key -> loaded tool names, in order
 
     def rewrite(self, body: dict[str, Any]) -> dict[str, Any]:
         """Defer all but the core tools and add the search tool. Small tool lists pass through."""
@@ -141,6 +148,61 @@ class LoadoutProxy:
         out["tools"] = new_tools
         return out
 
+    @staticmethod
+    def _conv_key(body: dict[str, Any]) -> str:
+        msgs = body.get("messages") or []
+        first = next((m for m in msgs if m.get("role") == "user"), {})
+        return str(hash(json.dumps([body.get("system"), first.get("content")], sort_keys=True, default=str)))
+
+    @staticmethod
+    def _used_in_history(body: dict[str, Any]) -> list[str]:
+        out = []
+        for m in body.get("messages") or []:
+            c = m.get("content")
+            if isinstance(c, list):
+                out += [b.get("name") for b in c if isinstance(b, dict) and b.get("type") == "tool_use"]
+        return [n for n in out if n and n != SEARCH_TOOL]
+
+    def rewrite_inline(self, body: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Send the search tool, the core tools and what this conversation has loaded so far."""
+        tools = body.get("tools") or []
+        out = copy.deepcopy(body)
+        key = self._conv_key(body)
+        loaded = self._loaded.setdefault(key, [])
+        for n in self._used_in_history(body):  # anything already called stays available
+            if n not in loaded:
+                loaded.append(n)
+        by_name = {t.get("name"): t for t in tools}
+        keep = [t for t in tools if t.get("name") in self.core or ("type" in t and t.get("type") not in ("custom", None))]
+        keep += [by_name[n] for n in loaded if n in by_name and by_name[n] not in keep]
+        searchable = [t for t in tools if t not in keep]
+        self.stats["deferred_tools"] += len(searchable)
+        names = ", ".join(t["name"] for t in searchable[:400])
+        out["tools"] = [self._search_tool(len(searchable), names)] + keep
+        return out, searchable
+
+    def _search_tool(self, n: int, names: str) -> dict[str, Any]:
+        return {
+            "name": SEARCH_TOOL,
+            "description": (
+                "Load the tools you need. Describe the WHOLE task in plain words, all its steps. "
+                f"{n} tools are available but not loaded yet, including: {names}"
+            )[:6000],
+            "input_schema": {
+                "type": "object",
+                "properties": {"task": {"type": "string", "description": "The whole task, in plain words"}},
+                "required": ["task"],
+            },
+        }
+
+    def _pick(self, candidates: list[dict[str, Any]], block: dict[str, Any], messages) -> list[str]:
+        planner, by_q = self.index.planner_for(candidates)
+        query = (block.get("input") or {}).get("task") or ""
+        if len(query.split()) < 4:
+            query = f"{query} {_task_text(messages)}".strip()
+        self.stats["searches"] += 1
+        return [by_q[p.tool] for p in planner.plan(query, max_tools=self.max_tools) if p.tool in by_q]
+
     def _answer_search(self, body: dict[str, Any], block: dict[str, Any]) -> dict[str, Any]:
         tools = [t for t in body["tools"] if t.get("name") != SEARCH_TOOL and t.get("defer_loading")]
         planner, by_q = self.index.planner_for(tools)
@@ -171,6 +233,11 @@ class LoadoutProxy:
     async def messages(self, body: dict[str, Any], headers: dict[str, str] | None = None) -> dict[str, Any]:
         headers = headers or {}
         self.stats["requests"] += 1
+        tools = body.get("tools") or []
+        if self.mode == "inline" and len(tools) >= self.defer_threshold and not any(
+            t.get("name") == SEARCH_TOOL for t in tools
+        ):
+            return await self._messages_inline(body, headers)
         work = self.rewrite(body)
         if work is body:
             return await self._send(body, headers)
@@ -190,6 +257,37 @@ class LoadoutProxy:
             work["messages"] = list(work.get("messages", [])) + [
                 {"role": "assistant", "content": content},
                 {"role": "user", "content": [self._answer_search(work, b) for b in searches]},
+            ]
+        return resp
+
+
+    async def _messages_inline(self, body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+        work, searchable = self.rewrite_inline(body)
+        key = self._conv_key(body)
+        by_name = {t["name"]: t for t in body.get("tools") or []}
+        resp: dict[str, Any] = {}
+        for _ in range(MAX_SEARCH_ROUNDS + 1):
+            resp = await self._send(work, headers)
+            content = resp.get("content") or []
+            searches = [b for b in content if b.get("type") == "tool_use" and b.get("name") == SEARCH_TOOL]
+            if not searches:
+                return resp
+            if any(b.get("type") == "tool_use" and b.get("name") != SEARCH_TOOL for b in content):
+                return {**resp, "content": [b for b in content if b.get("name") != SEARCH_TOOL]}
+            results = []
+            for b in searches:
+                picks = self._pick(searchable, b, work.get("messages", []))
+                new = [n for n in picks if n not in self._loaded[key]]
+                self._loaded[key].extend(new)
+                work = copy.deepcopy(work)
+                work["tools"] = work["tools"] + [by_name[n] for n in new if n in by_name]  # append-only
+                searchable = [t for t in searchable if t["name"] not in new]
+                text = ("Loaded: " + ", ".join(picks) + ". They are in your tool list now; call them directly.") if picks \
+                    else "No matching tools. Try describing the task differently."
+                results.append({"type": "tool_result", "tool_use_id": b["id"], "content": text})
+            work["messages"] = list(work.get("messages", [])) + [
+                {"role": "assistant", "content": content},
+                {"role": "user", "content": results},
             ]
         return resp
 

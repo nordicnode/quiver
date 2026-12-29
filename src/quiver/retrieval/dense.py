@@ -58,8 +58,11 @@ class FastEmbedder:
         return [list(map(float, v)) for v in self._model.embed([pre + t for t in texts])]
 
     def embed_query(self, text: str) -> list[float]:
+        return self.embed_queries([text])[0]
+
+    def embed_queries(self, texts: list[str]) -> list[list[float]]:
         pre = QUERY_PREFIXES.get(self.name, QUERY_PREFIX)
-        return [float(x) for x in next(iter(self._model.embed([pre + text])))]
+        return [[float(x) for x in v] for v in self._model.embed([pre + t for t in texts])]
 
 
 def _norm(v: list[float]) -> list[float]:
@@ -73,6 +76,8 @@ class DenseIndex:
         self.cache_path = cache_path
         self._keys: list[str] = []
         self._vecs: list[list[float]] = []
+        self._matrix = None  # numpy matrix of the vectors, when numpy is available
+        self._qcache: dict[str, list[float]] = {}  # query text -> normalised vector
 
     def _load_cache(self) -> dict[str, list[float]]:
         if self.cache_path and self.cache_path.exists():
@@ -95,12 +100,39 @@ class DenseIndex:
                 self.cache_path.write_text(json.dumps(cache))
         self._keys = [r.qualified for r in records]
         self._vecs = [cache[f"{model}:{r.fingerprint()}:{len(r.expansions)}"] for r in records]
+        try:
+            import numpy as np
+
+            self._matrix = np.asarray(self._vecs, dtype="float32") if self._vecs else None
+        except ImportError:
+            self._matrix = None
+
+    def prime(self, queries: list[str]) -> None:
+        """Embed several queries in one batch (a plan searches the task and each step)."""
+        todo = list(dict.fromkeys(q for q in queries if q not in self._qcache))
+        if not todo:
+            return
+        many = getattr(self.embedder, "embed_queries", None)
+        vecs = many(todo) if many else [self.embedder.embed_query(q) for q in todo]
+        if len(self._qcache) > 2048:
+            self._qcache.clear()
+        for q, v in zip(todo, vecs, strict=True):
+            self._qcache[q] = _norm(v)
 
     def search(self, query: str, limit: int = 120) -> list[tuple[str, float]]:
         if not self._keys:
             return []
-        q = _norm(self.embedder.embed_query(query))
-        scored = [(k, sum(a * b for a, b in zip(q, v))) for k, v in zip(self._keys, self._vecs)]
+        self.prime([query])
+        q = self._qcache[query]
+        if self._matrix is not None:
+            import numpy as np
+
+            sims = self._matrix @ np.asarray(q, dtype="float32")
+            n = min(limit, len(self._keys))
+            idx = np.argpartition(-sims, n - 1)[:n] if n < len(self._keys) else np.arange(len(self._keys))
+            scored = [(self._keys[i], float(sims[i])) for i in idx]
+        else:
+            scored = [(k, sum(a * b for a, b in zip(q, v))) for k, v in zip(self._keys, self._vecs)]
         scored.sort(key=lambda x: (-x[1], x[0]))
         return scored[:limit]
 

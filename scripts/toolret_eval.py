@@ -24,12 +24,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-import pyarrow.parquet as pq  # noqa: E402
+import pyarrow.parquet as pq
 
-from quiver.catalog import Catalog, ToolRecord  # noqa: E402
-from quiver.planner import Planner  # noqa: E402
-from quiver.retrieval.bm25 import BM25Index  # noqa: E402
-from quiver.retrieval.hybrid import HybridRetriever  # noqa: E402
+from quiver.catalog import Catalog, ToolRecord
+from quiver.planner import Planner
+from quiver.retrieval.bm25 import BM25Index
+from quiver.retrieval.hybrid import HybridRetriever
 
 
 def prefix(tool_id: str) -> str:
