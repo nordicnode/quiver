@@ -208,9 +208,9 @@ async def _notify(ctx: Context) -> None:
     """Tell the client its tool list changed, on both protocol eras."""
     try:
         await ctx.notify_tools_changed()  # 2026-07-28: subscriptions/listen streams
-    except Exception:
-        pass
+    except Exception as e:
+        log.debug("notify_tools_changed unavailable: %s", e)
     try:
         await ctx.request_context.session.send_tool_list_changed()  # handshake era
-    except Exception:
-        pass
+    except Exception as e:
+        log.debug("send_tool_list_changed unavailable: %s", e)

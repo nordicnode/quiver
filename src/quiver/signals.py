@@ -58,17 +58,17 @@ class AppVocabulary:
 # ---------------------------------------------------------------- entities
 
 ENTITY_PATTERNS: list[tuple[str, re.Pattern]] = [
-    ("url", re.compile(r"\bhttps?://\S+|\b[a-z0-9-]+\.(?:com|org|net|io|dev|app|ai|co)\b", re.I)),
+    ("url", re.compile(r"\bhttps?://\S+|\b[a-z0-9-]+\.(?:com|org|net|io|dev|app|ai|co)\b", re.IGNORECASE)),
     ("email", re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.]+\b")),
     ("channel", re.compile(r"(?<![\w&])#[a-z][\w-]+")),
     ("ticket_key", re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")),
     ("pr_number", re.compile(r"\b(?:PR|pull request|pr)\s*#?\d+\b")),
-    ("issue_number", re.compile(r"\bissue\s*#?\d+\b", re.I)),
+    ("issue_number", re.compile(r"\bissue\s*#?\d+\b", re.IGNORECASE)),
     ("path", re.compile(r"(?:\./|/|\b)[\w.-]+/[\w./-]+|\b[\w-]+\.(?:py|js|ts|tsx|json|ya?ml|toml|md|txt|csv|env|sql|cfg|ini|lock)\b")),
-    ("time", re.compile(r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b(?:tomorrow|today|tonight|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next week|this week)\b", re.I)),
-    ("port", re.compile(r"\bport\s+\d{2,5}\b", re.I)),
-    ("table", re.compile(r"\b\w+\s+table\b", re.I)),
-    ("command", re.compile(r"`[^`]+`|\b(?:npm|pip|pytest|make|cargo|go|uv|yarn|pnpm)\s+\w+", re.I)),
+    ("time", re.compile(r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b(?:tomorrow|today|tonight|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next week|this week)\b", re.IGNORECASE)),
+    ("port", re.compile(r"\bport\s+\d{2,5}\b", re.IGNORECASE)),
+    ("table", re.compile(r"\b\w+\s+table\b", re.IGNORECASE)),
+    ("command", re.compile(r"`[^`]+`|\b(?:npm|pip|pytest|make|cargo|go|uv|yarn|pnpm)\s+\w+", re.IGNORECASE)),
 ]
 
 # Which parameter-name words accept which entity.
@@ -159,5 +159,5 @@ def supplied(param: str, entities: dict[str, list[str]], text: str) -> bool:
             return True
     # A bare number in the request can satisfy *_number / *_id.
     if re.search(r"\b\d+\b", text) and p.endswith(("number", "_id")):
-        return bool(re.search(rf"\b{re.escape(p.split('_')[0])}\w*\s*#?\d+", text, re.I))
+        return bool(re.search(rf"\b{re.escape(p.split('_')[0])}\w*\s*#?\d+", text, re.IGNORECASE))
     return False

@@ -15,13 +15,7 @@ _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _WORD = re.compile(r"[A-Za-z]+|\d+")
 
 STOPWORDS = frozenset(
-    """
-    a an the and or but if then else of to in on at by for with from into onto over under about as is are
-    was were be been being it its this that these those there here i me my we our you your he she they them
-    their what which who whom when where why how all any each few more most other some such no nor not only
-    own same so than too very can will just should now do does did doing have has had having would could
-    please using use used via also may might must shall get gets got let lets make makes want need needs
-    """.split()
+    ["a", "an", "the", "and", "or", "but", "if", "then", "else", "of", "to", "in", "on", "at", "by", "for", "with", "from", "into", "onto", "over", "under", "about", "as", "is", "are", "was", "were", "be", "been", "being", "it", "its", "this", "that", "these", "those", "there", "here", "i", "me", "my", "we", "our", "you", "your", "he", "she", "they", "them", "their", "what", "which", "who", "whom", "when", "where", "why", "how", "all", "any", "each", "few", "more", "most", "other", "some", "such", "no", "nor", "not", "only", "own", "same", "so", "than", "too", "very", "can", "will", "just", "should", "now", "do", "does", "did", "doing", "have", "has", "had", "having", "would", "could", "please", "using", "use", "used", "via", "also", "may", "might", "must", "shall", "get", "gets", "got", "let", "lets", "make", "makes", "want", "need", "needs"]
 )
 
 # Words that carry no signal inside tool descriptions specifically.

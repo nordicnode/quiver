@@ -13,6 +13,7 @@ It also mines repeated call sequences, which become shortcut (macro) suggestions
 
 from __future__ import annotations
 
+import itertools
 import sqlite3
 import threading
 import time
@@ -125,7 +126,7 @@ class UsageStore:
         nxt: Counter = Counter()
         total = 0
         for seq in self._sessions():
-            for a, b in zip(seq, seq[1:]):
+            for a, b in itertools.pairwise(seq):
                 if a == tool and b != tool:
                     nxt[b] += 1
                     total += 1

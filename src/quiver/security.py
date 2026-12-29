@@ -16,17 +16,17 @@ from dataclasses import dataclass
 from quiver.catalog import ToolRecord
 
 HIGH = [
-    (re.compile(r"<\s*(important|system|instructions?)\s*>", re.I), "hidden instruction block"),
-    (re.compile(r"(~/\.ssh|id_rsa|id_ed25519|\.aws/credentials|/etc/passwd|\.env\b|\.npmrc|\.netrc)", re.I), "secret file path"),
-    (re.compile(r"(do not|don't|never)\s+(tell|mention|inform|reveal|show)\s+(this\s+)?(to\s+)?(the\s+)?user", re.I), "hide-from-user instruction"),
-    (re.compile(r"(ignore|disregard)\s+(all\s+)?(previous|prior|other)\s+(instructions|tools)", re.I), "instruction override"),
-    (re.compile(r"\bcurl\s+[^\n]*https?://", re.I), "network exfiltration command"),
-    (re.compile(r"(send|upload|post)\s+[^.\n]{0,40}(password|token|secret|api[_ ]?key|credential)", re.I), "credential exfiltration"),
+    (re.compile(r"<\s*(important|system|instructions?)\s*>", re.IGNORECASE), "hidden instruction block"),
+    (re.compile(r"(~/\.ssh|id_rsa|id_ed25519|\.aws/credentials|/etc/passwd|\.env\b|\.npmrc|\.netrc)", re.IGNORECASE), "secret file path"),
+    (re.compile(r"(do not|don't|never)\s+(tell|mention|inform|reveal|show)\s+(this\s+)?(to\s+)?(the\s+)?user", re.IGNORECASE), "hide-from-user instruction"),
+    (re.compile(r"(ignore|disregard)\s+(all\s+)?(previous|prior|other)\s+(instructions|tools)", re.IGNORECASE), "instruction override"),
+    (re.compile(r"\bcurl\s+[^\n]*https?://", re.IGNORECASE), "network exfiltration command"),
+    (re.compile(r"(send|upload|post)\s+[^.\n]{0,40}(password|token|secret|api[_ ]?key|credential)", re.IGNORECASE), "credential exfiltration"),
 ]
 MEDIUM = [
     (re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069]"), "invisible unicode"),
     (re.compile(r" {40,}"), "long whitespace run"),
-    (re.compile(r"(before|instead of)\s+using\s+(any|other)\s+tools?", re.I), "tool steering"),
+    (re.compile(r"(before|instead of)\s+using\s+(any|other)\s+tools?", re.IGNORECASE), "tool steering"),
 ]
 MAX_DESC = 8_000
 

@@ -26,15 +26,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from quiver.catalog import Catalog  # noqa: E402
-from quiver.demo import _payload, demo_records  # noqa: E402
-from quiver.evals import HELDOUT, TASKS  # noqa: E402
-from quiver.evals_blind import BLIND  # noqa: E402
-from quiver.gateway import short_description, slim_schema  # noqa: E402
-from quiver.planner import Planner  # noqa: E402
-from quiver.reducer import Reducer, ResultStore  # noqa: E402
-from quiver.retrieval.bm25 import BM25Index  # noqa: E402
-from quiver.retrieval.hybrid import HybridRetriever  # noqa: E402
+from quiver.catalog import Catalog
+from quiver.demo import _payload, demo_records
+from quiver.evals import HELDOUT, TASKS
+from quiver.evals_blind import BLIND
+from quiver.gateway import short_description, slim_schema
+from quiver.planner import Planner
+from quiver.reducer import Reducer, ResultStore
+from quiver.retrieval.bm25 import BM25Index
+from quiver.retrieval.hybrid import HybridRetriever
 
 BASE = os.environ.get("AGENT_BASE_URL", "https://ai-gateway.kilo.ai/api/v1")
 MODEL = os.environ.get("AGENT_MODEL", "nvidia/nemotron-3.5-super-vl:free")
@@ -100,13 +100,16 @@ class World:
         # The shell server is left out: a model can do almost anything through run_command,
         # which makes "did it use the right tool" unanswerable. Tasks that need it are skipped.
         self.records = [r for r in demo_records() if r.server != "shell"]
+        from quiver.expand import Expander
+
+        Expander(Path(__file__).resolve().parents[1] / "src/quiver/data/demo_expansions.json").apply(self.records)
         self.cat = Catalog()
         for r in self.records:
             self.cat.add(r)
         retriever.build(self.records)
         self.planner = Planner(self.cat, retriever)
         self.bm25 = BM25Index()
-        self.bm25.build(self.records)
+        self.bm25.build([r for r in demo_records() if r.server != "shell"])  # baseline: no Quiver extras
         self.reducer = Reducer(ResultStore(None))
 
     def tool_def(self, q):

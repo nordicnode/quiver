@@ -20,8 +20,8 @@ from dataclasses import dataclass, field
 
 from quiver.catalog import Catalog
 from quiver.retrieval.hybrid import HybridRetriever
-from quiver.text import tokenize
 from quiver.signals import AppVocabulary, affordance, extract_entities, producers_for, required_ids, supplied
+from quiver.text import tokenize
 from quiver.usage import UsageStore
 
 _SPLIT = re.compile(
@@ -161,7 +161,7 @@ class Planner:
                 if not progressed:
                     return
 
-        fill(range(0, 1))
+        fill(range(1))
 
         # 2b. Prerequisite closure: a chosen tool that needs an ID the request doesn't give
         #     brings the read tool that produces that ID.

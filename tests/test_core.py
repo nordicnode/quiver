@@ -2,7 +2,7 @@ import json
 
 from quiver.catalog import Catalog, ToolRecord, qualify
 from quiver.planner import Planner, decompose
-from quiver.reducer import Reducer, ReducePolicy, ResultStore
+from quiver.reducer import ReducePolicy, Reducer, ResultStore
 from quiver.retrieval.bm25 import BM25Index
 from quiver.retrieval.hybrid import HybridRetriever
 from quiver.security import screen

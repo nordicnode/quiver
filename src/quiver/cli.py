@@ -104,10 +104,12 @@ def cmd_eval(args) -> None:
         from quiver.retrieval.dense import DenseIndex, FastEmbedder
 
         retr = HybridRetriever(DenseIndex(FastEmbedder()))
-    sets = {"tuned": evals.TASKS, "heldout": evals.HELDOUT}
+    from quiver.evals_blind import BLIND
+
+    sets = {"blind (report this one)": BLIND, "heldout (dev)": evals.HELDOUT, "tuned": evals.TASKS}
     for label, tasks in sets.items():
-        print(f"\n{label} set ({len(tasks)} multi-step tasks), budget k={args.k}")
-        for s in evals.run(args.k, retr, tasks):
+        print(f"\n{label}: {len(tasks)} multi-step tasks, budget k={args.k}")
+        for s in evals.run(args.k, retr, tasks, True, not args.no_examples):
             print(f"  {s.name:52} complete {s.complete:4.0%}   recall {s.recall:4.0%}   tools {s.mean_tools:.1f}")
 
 
@@ -135,7 +137,7 @@ def cmd_proxy(args) -> None:
 
         emb = FastEmbedder(args.dense)
 
-        def factory():  # noqa: F811
+        def factory():
             return HybridRetriever(DenseIndex(emb))
 
     proxy = LoadoutProxy(upstream=args.upstream, core=args.core, max_tools=args.k, retriever_factory=factory)
@@ -180,6 +182,7 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("eval", help="run the built-in multi-step benchmark")
     p.add_argument("-k", type=int, default=8)
     p.add_argument("--dense", action="store_true", help="include the dense path (needs fastembed)")
+    p.add_argument("--no-examples", action="store_true", help="ignore the generated example requests")
     p.set_defaults(fn=cmd_eval)
 
     p = sub.add_parser("expand", help="have an LLM write example requests for every tool (better search)")

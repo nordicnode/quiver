@@ -93,7 +93,7 @@ class Expander:
 
     @staticmethod
     def _parse(text: str) -> dict[str, list[str]]:
-        m = re.search(r"\{.*\}", text, re.S)
+        m = re.search(r"\{.*\}", text, re.DOTALL)
         if not m:
             return {}
         try:

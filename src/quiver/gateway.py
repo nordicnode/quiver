@@ -10,12 +10,12 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Self
 
 from quiver.catalog import Catalog, ToolRecord
 from quiver.config import Config
 from quiver.planner import Pick, Planner
-from quiver.reducer import Reducer, ReducePolicy, ResultStore
+from quiver.reducer import ReducePolicy, Reducer, ResultStore
 from quiver.retrieval.dense import DenseIndex, make_embedder
 from quiver.retrieval.hybrid import HybridRetriever
 from quiver.security import Finding, screen
@@ -90,7 +90,7 @@ class Gateway:
         self.on_loadout_change = None  # async callback set by the server
 
     # ---------- lifecycle ----------
-    async def __aenter__(self) -> Gateway:
+    async def __aenter__(self) -> Self:
         await self.pool.__aenter__()
         self.rebuild()
         for p in self.config.settings.pinned:
@@ -103,7 +103,7 @@ class Gateway:
                     self.loadout.append(q)
         return self
 
-    async def __aexit__(self, *exc: Any) -> None:
+    async def __aexit__(self, *exc: object) -> None:
         await self.pool.__aexit__(*exc)
 
     def rebuild(self) -> None:

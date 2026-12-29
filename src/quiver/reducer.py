@@ -85,9 +85,8 @@ def _prune(obj: Any) -> Any:
         out = {}
         for k, v in obj.items():
             v = _prune(v)
-            if v is None or v == "" or v == [] or v == {}:
-                if k not in ALWAYS_KEEP:
-                    continue
+            if (v is None or v == "" or v == [] or v == {}) and k not in ALWAYS_KEEP:
+                continue
             out[k] = v
         return out
     if isinstance(obj, list):

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Self
 
 import anyio
 from mcp import Client, StdioServerParameters
@@ -43,7 +43,6 @@ def _target(cfg: ServerConfig) -> Any:
             if not cfg.headers:
                 return cfg.url
             import httpx2  # bundled with mcp
-
             from mcp.client.streamable_http import streamable_http_client
 
             class _Transport:
@@ -83,7 +82,7 @@ class UpstreamPool:
         self.call_timeout_s = call_timeout_s
         self._stack = AsyncExitStack()
 
-    async def __aenter__(self) -> UpstreamPool:
+    async def __aenter__(self) -> Self:
         await self._stack.__aenter__()
         # Sequential on purpose: each client's cancel scopes belong to the task that entered
         # them, so they must be entered (and later exited) from this same task.
@@ -91,7 +90,7 @@ class UpstreamPool:
             await self._connect(up)
         return self
 
-    async def __aexit__(self, *exc: Any) -> None:
+    async def __aexit__(self, *exc: object) -> None:
         await self._stack.__aexit__(*exc)
 
     async def _connect(self, up: Upstream) -> None:
