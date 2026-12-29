@@ -1,0 +1,133 @@
+"""Document expansion: have an LLM write the requests a person would make for each tool.
+
+Tool descriptions are written by developers ("Delete a calendar event"); people ask in their
+own words ("cancel tomorrow's standup"). Adding a handful of example requests to each tool's
+search text closes that gap, and published results (e.g. "Tools are under-documented",
+ICLR 2026) show it reliably improves tool retrieval.
+
+The model sees only the tool's server, name, description and parameters, never your tasks,
+so this cannot leak a benchmark's answers. Results are cached by tool fingerprint and only
+regenerated when a tool changes. Any OpenAI-compatible endpoint works; the default is a
+free, keyless one.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import time
+import urllib.request
+from pathlib import Path
+
+from quiver.catalog import ToolRecord
+
+log = logging.getLogger(__name__)
+
+DEFAULT_BASE = "https://ai-gateway.kilo.ai/api/v1"
+DEFAULT_MODEL = "nvidia/nemotron-3.5-super-vl:free"
+
+PROMPT = """You help a search engine find software tools from what people type.
+For EACH tool below, write {n} different requests a real user might type to an AI assistant when they need that tool.
+Rules:
+- Everyday language, the way people actually talk ("cancel tomorrow's standup", "is the web container down?").
+- Vary the wording a lot: synonyms, slang, goals instead of actions, short and long, with and without the app's name.
+- Each request must only make sense for THIS tool, not its neighbours.
+- Never use the tool's own name.
+Reply with JSON only: {{"<tool name>": ["request", ...], ...}}
+
+Tools:
+{tools}"""
+
+
+def _tool_blurb(r: ToolRecord) -> str:
+    params = ", ".join(r.param_names) or "none"
+    return f'- "{r.qualified}" (app: {r.server}): {r.description} Parameters: {params}.'
+
+
+class Expander:
+    def __init__(
+        self,
+        cache_path: Path,
+        base_url: str | None = None,
+        model: str | None = None,
+        api_key: str | None = None,
+        per_tool: int = 10,
+        batch: int = 6,
+    ) -> None:
+        self.cache_path = cache_path
+        self.base = base_url or os.environ.get("QUIVER_LLM_BASE_URL", DEFAULT_BASE)
+        self.model = model or os.environ.get("QUIVER_LLM_MODEL", DEFAULT_MODEL)
+        self.key = api_key if api_key is not None else os.environ.get("QUIVER_LLM_API_KEY", "")
+        self.per_tool = per_tool
+        self.batch = batch
+        self.cache: dict[str, list[str]] = {}
+        if cache_path.exists():
+            try:
+                self.cache = json.loads(cache_path.read_text())
+            except ValueError:
+                self.cache = {}
+
+    def _save(self) -> None:
+        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+        self.cache_path.write_text(json.dumps(self.cache, indent=1))
+
+    def _chat(self, prompt: str) -> str:
+        body = {"model": self.model, "messages": [{"role": "user", "content": prompt}], "temperature": 0.7}
+        headers = {"content-type": "application/json"}
+        if self.key:
+            headers["authorization"] = f"Bearer {self.key}"
+        for attempt in range(5):
+            req = urllib.request.Request(
+                f"{self.base}/chat/completions", data=json.dumps(body).encode(), headers=headers
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=240) as r:
+                    return json.loads(r.read())["choices"][0]["message"]["content"] or ""
+            except Exception as e:
+                wait = 15 * (attempt + 1)
+                log.warning("expansion request failed (%s); retrying in %ss", e, wait)
+                time.sleep(wait)
+        raise RuntimeError("expansion endpoint kept failing")
+
+    @staticmethod
+    def _parse(text: str) -> dict[str, list[str]]:
+        m = re.search(r"\{.*\}", text, re.S)
+        if not m:
+            return {}
+        try:
+            data = json.loads(m.group(0))
+        except ValueError:
+            return {}
+        return {k: [str(x) for x in v if isinstance(x, str)] for k, v in data.items() if isinstance(v, list)}
+
+    def key_for(self, r: ToolRecord) -> str:
+        return f"{r.qualified}:{r.fingerprint()}"
+
+    def apply(self, records: list[ToolRecord]) -> int:
+        """Attach cached expansions; returns how many tools have them."""
+        n = 0
+        for r in records:
+            ex = self.cache.get(self.key_for(r))
+            if ex:
+                r.expansions = ex[: self.per_tool]
+                n += 1
+        return n
+
+    def generate(self, records: list[ToolRecord], progress=None) -> int:
+        todo = [r for r in records if self.key_for(r) not in self.cache]
+        done = 0
+        for i in range(0, len(todo), self.batch):
+            chunk = todo[i : i + self.batch]
+            prompt = PROMPT.format(n=self.per_tool, tools="\n".join(_tool_blurb(r) for r in chunk))
+            parsed = self._parse(self._chat(prompt))
+            for r in chunk:
+                ex = parsed.get(r.qualified) or parsed.get(r.name)
+                if ex:
+                    self.cache[self.key_for(r)] = ex[: self.per_tool]
+                    done += 1
+            self._save()
+            if progress:
+                progress(min(i + self.batch, len(todo)), len(todo))
+        return done

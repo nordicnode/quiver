@@ -23,7 +23,7 @@ async def test_meta_tools_listed_and_loadout_grows(config):
     server = QuiverServer(config)
     async with Client(server, raise_exceptions=True) as client:
         names = [t.name for t in (await client.list_tools()).tools]
-        assert set(names) == {"quiver_find_tools", "quiver_call", "quiver_result", "quiver_catalog"}
+        assert set(names) == {"quiver_find_tools", "quiver_call", "quiver_result", "quiver_catalog", "quiver_pipeline"}
 
         res = await client.call_tool(
             "quiver_find_tools", {"task": "check which docker containers are down, read logs and restart them"}
@@ -34,7 +34,7 @@ async def test_meta_tools_listed_and_loadout_grows(config):
         assert all("input_schema" in t for t in found["tools"])
 
         names2 = [t.name for t in (await client.list_tools(cache_mode="refresh")).tools]
-        assert names2[:4] == names  # meta-tools first, order stable
+        assert names2[:5] == names  # meta-tools first, order stable
         assert "docker__restart_container" in names2
 
         # Call a loaded tool directly.
@@ -69,3 +69,31 @@ async def test_catalog_overview(config):
         out = json.loads(_text(await client.call_tool("quiver_catalog", {})))
         assert out["total_tools"] > 60
         assert all(s["healthy"] for s in out["status"])
+
+
+async def test_self_healing_missing_args_and_wrong_name(config):
+    server = QuiverServer(config)
+    async with Client(server, raise_exceptions=True) as client:
+        res = await client.call_tool("quiver_call", {"tool": "calendar__update_event", "arguments": {}})
+        t = _text(res)
+        assert res.is_error and "event_id" in t and "calendar__list_events" in t
+        res = await client.call_tool("quiver_call", {"tool": "slack_send_message", "arguments": {"text": "hi"}})
+        t = _text(res)
+        assert "slack__slack_post_message" in t
+        names = [x.name for x in (await client.list_tools(cache_mode="refresh")).tools]
+        assert "slack__slack_post_message" in names
+
+
+async def test_pipeline_wires_outputs(config):
+    server = QuiverServer(config)
+    async with Client(server, raise_exceptions=True) as client:
+        res = await client.call_tool("quiver_pipeline", {"steps": [
+            {"tool": "calendar__list_events", "arguments": {}},
+            {"tool": "calendar__delete_event", "arguments": {"event_id": "$1.result.0.event_id"}},
+        ]})
+        t = _text(res)
+        assert not res.is_error, t
+        assert '"event_id": "ev_1"' in t or '"event_id":"ev_1"' in t
+        bad = await client.call_tool("quiver_pipeline", {"steps": [
+            {"tool": "calendar__delete_event", "arguments": {"event_id": "$2.x"}}]})
+        assert bad.is_error

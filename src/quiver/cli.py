@@ -111,6 +111,18 @@ def cmd_eval(args) -> None:
             print(f"  {s.name:52} complete {s.complete:4.0%}   recall {s.recall:4.0%}   tools {s.mean_tools:.1f}")
 
 
+def cmd_expand(args) -> None:
+    from quiver.gateway import Gateway
+
+    async def go():
+        async with Gateway(_config(args)) as gw:
+            recs = list(gw.catalog)
+            n = gw.expander.generate(recs, progress=lambda a, b: print(f"  {a}/{b} tools", flush=True))
+            print(f"Wrote example requests for {n} new tools ({gw.expander.apply(recs)} of {len(recs)} covered).")
+
+    anyio.run(go)
+
+
 def cmd_init(args) -> None:
     p = Path(args.path)
     if p.exists() and not args.force:
@@ -149,6 +161,10 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("-k", type=int, default=8)
     p.add_argument("--dense", action="store_true", help="include the dense path (needs fastembed)")
     p.set_defaults(fn=cmd_eval)
+
+    p = sub.add_parser("expand", help="have an LLM write example requests for every tool (better search)")
+    common(p)
+    p.set_defaults(fn=cmd_expand)
 
     p = sub.add_parser("init", help="write a starter quiver.yaml")
     p.add_argument("path", nargs="?", default="quiver.yaml")

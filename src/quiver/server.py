@@ -36,12 +36,13 @@ Quiver connects you to many tool servers through one small surface.
 with input schemas.
 2. Call those tools directly if they appear in your tool list; otherwise call them with \
 quiver_call(tool, arguments).
-3. Large results are trimmed. When a result gives a handle, use quiver_result to page \
+3. To chain several calls without reading every intermediate result, use quiver_pipeline.
+4. Large results are trimmed. When a result gives a handle, use quiver_result to page \
 through or search the full result instead of calling the tool again.
-4. If you need something the loadout lacks, call quiver_find_tools again for that step.
+5. If you need something the loadout lacks, call quiver_find_tools again for that step.
 """
 
-META = {"quiver_find_tools", "quiver_call", "quiver_result", "quiver_catalog"}
+META = {"quiver_find_tools", "quiver_call", "quiver_result", "quiver_catalog", "quiver_pipeline"}
 
 
 def _text(obj: Any) -> str:
@@ -106,6 +107,30 @@ class QuiverServer(MCPServer):
             if len(gw.loadout) != before:
                 await _notify(ctx)
             return CallToolResult.model_validate(outcome.result)
+
+        @self.tool(
+            name="quiver_pipeline",
+            description=(
+                "Run several tool calls in one go. steps is a list of {tool, arguments}. An argument value "
+                "like \"$1.result.0.event_id\" uses step 1's output (steps count from 1, list items by index). "
+                "Only the last step's output comes back unless return_all is true. Stops at the first error."
+            ),
+        )
+        async def quiver_pipeline(steps: list[dict[str, Any]], ctx: Context, return_all: bool = False) -> CallToolResult:
+            from quiver.pipeline import PipelineError, run_pipeline
+
+            before = len(gw.loadout)
+            try:
+                report, last = await run_pipeline(gw, steps, return_all=return_all)
+            except PipelineError as e:
+                return CallToolResult(content=[{"type": "text", "text": str(e)}], is_error=True)
+            if len(gw.loadout) != before:
+                await _notify(ctx)
+            failed = any(not r.get("ok", False) for r in report)
+            content = [{"type": "text", "text": json.dumps({"steps": report}, ensure_ascii=False)}]
+            if last and not failed and not return_all:
+                content += last.get("content", [])
+            return CallToolResult.model_validate({"content": content, "isError": failed})
 
         @self.tool(
             name="quiver_result",

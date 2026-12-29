@@ -6,6 +6,7 @@ Transport-free: the MCP server (``server.py``) and the CLI both drive this class
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import time
 from dataclasses import dataclass
@@ -113,6 +114,12 @@ class Gateway:
                 continue
             self.catalog.add(rec)
         self.planner.catalog = self.catalog
+        from quiver.expand import Expander
+
+        self.expander = Expander(self.config.settings.data_dir / "expansions.json")
+        n = self.expander.apply(list(self.catalog))
+        if n:
+            log.info("example requests attached to %d tools", n)
         t0 = time.perf_counter()
         self.retriever.build(list(self.catalog))
         log.info("indexed %d tools (%s) in %.2fs", len(self.catalog), self.retriever.mode, time.perf_counter() - t0)
@@ -153,6 +160,11 @@ class Gateway:
             if added and self.on_loadout_change:
                 await self.on_loadout_change(added)
         out: dict[str, Any] = {"tools": tools}
+        picked = {p.tool for p in picks}
+        shortcuts = [x for x in self.shortcuts() if x["steps"][0] in picked]
+        if shortcuts:
+            out["your_usual_sequences"] = shortcuts[:3]
+            out["tip"] = "You often run these steps in this order; quiver_pipeline can run them in one call."
         if added:
             out["loaded"] = added
             out["note"] = (
@@ -175,12 +187,18 @@ class Gateway:
     async def call(self, name: str, arguments: dict[str, Any] | None, session: str = "default") -> CallOutcome:
         rec = self.catalog.resolve(name)
         if rec is None:
-            hint = self.planner.plan(name, max_tools=3)
-            sugg = ", ".join(p.tool for p in hint) or "none"
-            msg = f"Unknown tool {name!r}. Closest matches: {sugg}. Use quiver_find_tools to look tools up."
-            if name in self.blocked:
-                msg = f"Tool {name!r} is blocked: its description failed the safety screen."
-            return CallOutcome({"content": [{"type": "text", "text": msg}], "isError": True}, name, 0, 0, 0)
+            return await self._heal_unknown(name, arguments, session)
+        missing = _missing_required(rec, arguments or {})
+        if missing:
+            # Don't bother the upstream: say exactly what is missing, with the schema.
+            msg = (
+                f"{rec.qualified} needs {', '.join(missing)}. Expected arguments: "
+                f"{json.dumps(slim_schema(rec.input_schema), separators=(',', ':'))}"
+            )
+            hint = self._producer_hint(rec, missing)
+            if hint:
+                msg += f" To get {', '.join(missing)}, call {hint} first."
+            return CallOutcome({"content": [{"type": "text", "text": msg}], "isError": True}, rec.qualified, 0, 0, 0)
         t0 = time.perf_counter()
         try:
             raw = await self.pool.call(rec.server, rec.name, arguments or {})
@@ -195,12 +213,57 @@ class Gateway:
             result["structuredContent"] = red.structured
         if raw.get("isError"):
             result["isError"] = True
+            # Self-healing: an upstream error gets the schema attached, so the model can fix
+            # its arguments in one step instead of guessing.
+            result["content"] = result["content"] + [{
+                "type": "text",
+                "text": f"[quiver: {rec.qualified} expects {json.dumps(slim_schema(rec.input_schema), separators=(',', ':'))}]",
+            }]
         self.usage.record_call(session, rec.qualified, not raw.get("isError"), red.original_chars, ms)
         if rec.qualified not in self.loadout and self.config.settings.expose == "loadout":
             self.loadout.append(rec.qualified)
             if self.on_loadout_change:
                 await self.on_loadout_change([rec.qualified])
         return CallOutcome(result, rec.qualified, ms, red.original_chars, red.reduced_chars)
+
+    async def _heal_unknown(self, name: str, arguments: dict[str, Any] | None, session: str) -> CallOutcome:
+        """The model called a tool that doesn't exist. Find what it meant and load it."""
+        if name in self.blocked:
+            msg = f"Tool {name!r} is blocked: its description failed the safety screen."
+            return CallOutcome({"content": [{"type": "text", "text": msg}], "isError": True}, name, 0, 0, 0)
+        guess = name.replace("__", " ").replace("_", " ").replace("-", " ")
+        if arguments:
+            guess += " " + " ".join(str(k) for k in arguments)
+        picks = self.planner.plan(guess, max_tools=3)
+        if not picks:
+            msg = f"Unknown tool {name!r}. Use quiver_find_tools to look tools up."
+            return CallOutcome({"content": [{"type": "text", "text": msg}], "isError": True}, name, 0, 0, 0)
+        best = self.catalog.get(picks[0].tool)
+        added = []
+        if self.config.settings.expose == "loadout":
+            for p in picks:
+                if p.tool not in self.loadout:
+                    self.loadout.append(p.tool)
+                    added.append(p.tool)
+            if added and self.on_loadout_change:
+                await self.on_loadout_change(added)
+        others = ", ".join(p.tool for p in picks[1:])
+        msg = (
+            f"There is no tool named {name!r}. The closest is {best.qualified}: {short_description(best, 200)} "
+            f"Arguments: {json.dumps(slim_schema(best.input_schema), separators=(',', ':'))}."
+            + (f" Also possible: {others}." if others else "")
+            + (" These are now in your tool list." if added else "")
+        )
+        return CallOutcome({"content": [{"type": "text", "text": msg}], "isError": True}, name, 0, 0, 0)
+
+    def _producer_hint(self, rec: ToolRecord, missing: list[str]) -> str | None:
+        from quiver.signals import producers_for
+
+        for p in missing:
+            prods = producers_for(rec, p, self.catalog)
+            if prods:
+                return prods[0].qualified
+        return None
 
     def loadout_records(self) -> list[ToolRecord]:
         return [r for q in self.loadout if (r := self.catalog.get(q))]
@@ -211,6 +274,11 @@ class Gateway:
             for seq, n in self.usage.frequent_sequences()
             if all(s in self.catalog for s in seq)
         ][:10]
+
+
+def _missing_required(rec: ToolRecord, args: dict[str, Any]) -> list[str]:
+    req = (rec.input_schema or {}).get("required") or []
+    return [p for p in req if p not in args or args[p] in (None, "")]
 
 
 def _shape(schema: dict[str, Any], depth: int = 0) -> Any:
