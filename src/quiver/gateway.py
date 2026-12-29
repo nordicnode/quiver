@@ -133,6 +133,17 @@ class Gateway:
         """Screen every upstream tool and index what passes. The catalog holds each tool's
         sanitised model view (``security.model_view``), so nothing the gateway shows a model,
         in tool lists, search answers or error hints, is unscreened upstream text."""
+        if self.approvals is not None:
+            self.approvals.reload()  # approvals other Quiver processes saved meanwhile
+        # A first-use approval can lose to a different definition another process recorded
+        # first (ApprovalStore.save); screening again then holds that tool. Twice is enough:
+        # after a save the in-memory approvals match the file.
+        for _ in range(2):
+            if not self._screen_and_index():
+                return
+
+    def _screen_and_index(self) -> bool:
+        """One pass of :meth:`rebuild`; True when approvals changed under it and it must run again."""
         catalog = Catalog()
         findings: list[Finding] = []
         blocked: set[str] = set()
@@ -173,8 +184,8 @@ class Gateway:
                                 rec.qualified, ", ".join(diff))
                     continue
             catalog.add(model_view(rec, others))
-        if dirty and self.approvals is not None:
-            self.approvals.save()
+        if dirty and self.approvals is not None and self.approvals.save():
+            return True
         self.catalog, self.findings, self.blocked, self.held = catalog, findings, blocked, held
         self.planner.catalog = self.catalog
         from quiver.expand import Expander
@@ -186,6 +197,7 @@ class Gateway:
         t0 = time.perf_counter()
         self.retriever.build(list(self.catalog))
         log.info("indexed %d tools (%s) in %.2fs", len(self.catalog), self.retriever.mode, time.perf_counter() - t0)
+        return False
 
     async def _upstream_changed(self, up) -> None:
         """An upstream's tools changed while serving: screen and check them again. A changed

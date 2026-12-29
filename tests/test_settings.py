@@ -95,3 +95,56 @@ def test_loose_but_unambiguous_values_are_read(tmp_path, monkeypatch):
                           '  b:\n    command: x\n    args: [1, 2]\n')
     assert cfg.servers[0].enabled is False
     assert cfg.servers[1].args == ["1", "2"]
+
+
+# ---------------------------------------------------------------- E2E 4.4 errors at the CLI boundary
+
+def _bad_config(tmp_path, monkeypatch):
+    monkeypatch.delenv("MISSING_VAR_XYZ", raising=False)
+    p = tmp_path / "bad.yaml"
+    p.write_text("servers:\n  x:\n    command: echo\n    env: { TOKEN: \"${MISSING_VAR_XYZ}\" }\n")
+    return str(p)
+
+
+@pytest.mark.parametrize("cmd", ["search", "status", "approve"])
+def test_config_errors_are_one_clean_line_exit_2(tmp_path, monkeypatch, capsys, cmd):
+    from quiver import cli
+
+    argv = [cmd, "-c", _bad_config(tmp_path, monkeypatch)] + (["task"] if cmd == "search" else [])
+    with pytest.raises(SystemExit) as e:
+        cli.main(argv)
+    assert e.value.code == 2
+    err = capsys.readouterr().err
+    assert err.startswith("quiver: servers.x.env.TOKEN") and "MISSING_VAR_XYZ" in err
+    assert "Traceback" not in err and err.count("\n") == 1
+
+
+def test_debug_flag_keeps_the_traceback(tmp_path, monkeypatch):
+    from quiver import cli
+    from quiver.config import ConfigError
+
+    with pytest.raises(ConfigError):
+        cli.main(["--debug", "status", "-c", _bad_config(tmp_path, monkeypatch)])
+
+
+@pytest.mark.parametrize("text,needle", [("servers: [unclosed", "not valid YAML"), (None, "cannot read config")])
+def test_unreadable_or_invalid_yaml_is_a_config_error(tmp_path, capsys, text, needle):
+    from quiver import cli
+
+    p = tmp_path / "q.yaml"
+    if text is not None:
+        p.write_text(text)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["status", "-c", str(p)])
+    assert e.value.code == 2 and needle in capsys.readouterr().err
+
+
+def test_bugs_still_raise(monkeypatch):
+    from quiver import cli
+
+    def boom(args):
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(cli, "cmd_status", boom)
+    with pytest.raises(RuntimeError):
+        cli.main(["status"])

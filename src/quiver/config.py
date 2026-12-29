@@ -40,11 +40,13 @@ from typing import Any
 
 import yaml
 
+from quiver.errors import QuiverError
+
 _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?-)([^}]*))?\}")
 
 
-class ConfigError(ValueError):
-    pass
+class ConfigError(QuiverError, ValueError):
+    """quiver.yaml is missing, unreadable or wrong; the message names where."""
 
 
 def _expand(value: Any, where: str = "") -> Any:
@@ -228,7 +230,12 @@ def load_config(path: str | Path | None) -> Config:
                 break
     if path is None:
         return Config()
-    raw = yaml.safe_load(Path(path).read_text()) or {}
+    try:
+        raw = yaml.safe_load(Path(path).read_text()) or {}
+    except OSError as e:
+        raise ConfigError(f"cannot read config {path}: {e.strerror or e}") from e
+    except yaml.YAMLError as e:
+        raise ConfigError(f"{path} is not valid YAML: {e}") from e
     if not isinstance(raw, dict):
         raise ConfigError(f"{path}: expected a mapping at the top level")
     raw_servers = _map(raw, "servers", "config")

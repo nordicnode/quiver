@@ -31,7 +31,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-import os
+import logging
 import re
 import time
 import unicodedata
@@ -41,7 +41,10 @@ from pathlib import Path
 from typing import Any
 
 from quiver.catalog import ToolRecord
+from quiver.errors import StateError
 from quiver.schema import iter_nodes
+
+log = logging.getLogger(__name__)
 
 MAX_DESC = 8_000
 PROSE_WORDS = 8  # a data value (enum/default/const) this many words long is prose, not a value
@@ -395,16 +398,41 @@ def definition_diff(before: dict[str, Any], after: dict[str, Any]) -> dict[str, 
 class ApprovalStore:
     """Trust on first use, like SSH known_hosts: the first definition seen of each tool (on
     each configured server) is recorded; a later different definition is held until someone
-    approves it. Kept on disk so a change between restarts is caught too."""
+    approves it. Kept on disk so a change between restarts is caught too.
+
+    Several Quiver processes share the file (every MCP client runs its own gateway), so
+    :meth:`save` merges this process's approvals into the file as it is on disk now, under
+    a lock (``quiver.statefile``). The merge, per tool:
+
+    * Entries only the file has are kept (another process approved them).
+    * A **first-use** approval never replaces one already on file: if another process
+      recorded a *different* definition first, that one stands and this process's tool is
+      held (it is reported by :meth:`save`, and the next check sees it as changed). Two
+      processes racing on first sight can never both "win" with different definitions.
+    * An approval a person made (``quiver approve``) or that the config pins
+      (``allow_flagged`` with a fingerprint) is a decision about that exact definition and
+      replaces what is on file.
+    """
+
+    EXPLICIT = ("user", "allow_flagged")
 
     def __init__(self, path: Path | None) -> None:
         self.path = path
         self.tools: dict[str, dict[str, dict[str, Any]]] = {}
-        if path and path.exists():
-            try:
-                self.tools = json.loads(path.read_text()).get("tools", {})
-            except (OSError, ValueError) as e:
-                raise ValueError(f"cannot read tool approvals at {path}: {e}; fix or delete the file") from e
+        self._pending: dict[tuple[str, str], dict[str, Any]] = {}
+        self.reload()
+
+    def reload(self) -> None:
+        """Pick up approvals other processes saved (pending ones of this process stay)."""
+        if not self.path:
+            return
+        from quiver.statefile import read_json
+
+        data = read_json(self.path, {}, strict=True)
+        tools = data.get("tools", {}) if isinstance(data, dict) else {}
+        self.tools = {s: dict(t) for s, t in tools.items() if isinstance(t, dict)}
+        for (server, tool), entry in self._pending.items():
+            self.tools.setdefault(server, {})[tool] = entry
 
     def get(self, server: str, tool: str) -> dict[str, Any] | None:
         return self.tools.get(server, {}).get(tool)
@@ -417,20 +445,54 @@ class ApprovalStore:
         return ("same" if entry["fingerprint"] == definition_fingerprint(rec) else "changed"), entry
 
     def approve(self, rec: ToolRecord, how: str) -> None:
-        self.tools.setdefault(rec.server, {})[rec.name] = {
-            "fingerprint": definition_fingerprint(rec), "definition": definition(rec),
-            "approved": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "how": how,
-        }
+        entry = {"fingerprint": definition_fingerprint(rec), "definition": definition(rec),
+                 "approved": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "how": how}
+        self.tools.setdefault(rec.server, {})[rec.name] = entry
+        self._pending[(rec.server, rec.name)] = entry
 
-    def save(self) -> None:
+    @classmethod
+    def merge(cls, disk: dict[str, dict[str, dict[str, Any]]],
+              pending: dict[tuple[str, str], dict[str, Any]]) -> tuple[dict[str, Any], list[str]]:
+        """``disk`` with ``pending`` merged in (rules in the class docstring). Returns the
+        merged tools and the ``server/tool`` names whose first-use approval lost to a
+        different definition already on file."""
+        out = {s: dict(t) for s, t in disk.items() if isinstance(t, dict)}
+        lost = []
+        for (server, tool), entry in pending.items():
+            have = out.get(server, {}).get(tool)
+            if have is None or entry.get("how") in cls.EXPLICIT or have.get("fingerprint") == entry["fingerprint"]:
+                if have is None or entry.get("how") in cls.EXPLICIT:
+                    out.setdefault(server, {})[tool] = entry
+                continue
+            lost.append(f"{server}/{tool}")
+        return out, lost
+
+    def save(self) -> list[str]:
+        """Merge this process's approvals into the file. Returns the tools whose first-use
+        approval lost to a different definition another process recorded first; the
+        in-memory view now matches the file, so checking them again holds them."""
         if not self.path:
-            return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump({"version": 1, "tools": self.tools}, f, indent=1, sort_keys=True, default=str)
-        os.replace(tmp, self.path)
+            self._pending.clear()
+            return []
+        from quiver.statefile import update_json
+
+        lost: list[str] = []
+
+        def merge(disk: Any) -> dict[str, Any]:
+            nonlocal lost
+            if not isinstance(disk, dict):
+                raise StateError(f"cannot read tool approvals at {self.path}: not a JSON object; "
+                                 "fix or delete the file")
+            tools, lost = self.merge(disk.get("tools", {}), self._pending)
+            return {"version": 1, "tools": tools}
+
+        data = update_json(self.path, merge, {}, strict=True, indent=1)
+        self._pending.clear()
+        self.tools = data["tools"]
+        if lost:
+            log.warning("another Quiver process recorded a different first definition of %s; "
+                        "holding it here until approved", ", ".join(lost))
+        return lost
 
 
 @dataclass

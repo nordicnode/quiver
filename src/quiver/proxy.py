@@ -45,7 +45,6 @@ import ipaddress
 import json
 import logging
 import os
-import tempfile
 import threading
 import time
 from array import array
@@ -419,14 +418,20 @@ class CapabilityCache:
             self._save()
 
     def _save(self) -> None:
+        """Merge into the file under its lock (``quiver.statefile``): entries only the file has
+        are kept, and for a key both have the newer check wins."""
         assert self.path is not None
+        from quiver.statefile import merge_keys, update_json
+
+        mine = dict(self._entries)
+
+        def newer(disk: Any, ours: Any) -> Any:
+            ok = isinstance(disk, dict) and float(disk.get("checked", 0)) > float(ours.get("checked", 0))
+            return disk if ok else ours
+
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".upstreams.")
-            with os.fdopen(fd, "w") as f:
-                json.dump(self._entries, f, indent=1, sort_keys=True)
-            os.replace(tmp, self.path)
-        except OSError as e:
+            self._entries = update_json(self.path, lambda disk: merge_keys(disk, mine, prefer=newer), {}, indent=1)
+        except (OSError, ValueError) as e:
             log.warning("could not write capability cache %s: %s", self.path, e)
 
 

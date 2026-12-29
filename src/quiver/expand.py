@@ -7,8 +7,10 @@ ICLR 2026) show it reliably improves tool retrieval.
 
 The model sees only the tool's server, name, description and parameters, never your tasks,
 so this cannot leak a benchmark's answers. Results are cached by tool fingerprint and only
-regenerated when a tool changes. Any OpenAI-compatible endpoint works; the default is a
-free, keyless one.
+regenerated when a tool changes. Any OpenAI-compatible endpoint works. Nothing is sent
+until an endpoint is chosen: $QUIVER_LLM_BASE_URL (and $QUIVER_LLM_MODEL), or explicitly
+the free, keyless public default (``quiver expand --use-default-endpoint``), which is a
+third party: tool names, descriptions and parameter names leave the machine.
 """
 
 from __future__ import annotations
@@ -27,6 +29,10 @@ log = logging.getLogger(__name__)
 
 DEFAULT_BASE = "https://ai-gateway.kilo.ai/api/v1"
 DEFAULT_MODEL = "nvidia/nemotron-3.5-super-vl:free"
+
+NO_ENDPOINT = ("quiver expand sends tool names, descriptions and parameter names to an LLM. Choose where: "
+               "set QUIVER_LLM_BASE_URL (and QUIVER_LLM_MODEL, QUIVER_LLM_API_KEY) to an OpenAI-compatible "
+               f"endpoint, or pass --use-default-endpoint to use the free public one ({DEFAULT_BASE})")
 
 PROMPT = """You help a search engine find software tools from what people type.
 For EACH tool below, write {n} different requests a real user might type to an AI assistant when they need that tool.
@@ -60,23 +66,38 @@ class Expander:
         batch: int = 6,
     ) -> None:
         self.cache_path = cache_path
-        self.base = base_url or os.environ.get("QUIVER_LLM_BASE_URL", DEFAULT_BASE)
+        # No silent default: egress to a third party must be chosen (base_url=DEFAULT_BASE).
+        self.base = base_url or os.environ.get("QUIVER_LLM_BASE_URL") or None
         self.model = model or os.environ.get("QUIVER_LLM_MODEL", DEFAULT_MODEL)
         self.key = api_key if api_key is not None else os.environ.get("QUIVER_LLM_API_KEY", "")
         self.per_tool = per_tool
         self.batch = batch
-        self.cache: dict[str, list[str]] = {}
-        if cache_path.exists():
-            try:
-                self.cache = json.loads(cache_path.read_text())
-            except ValueError:
-                self.cache = {}
+        from quiver.statefile import read_json
+
+        cache = read_json(cache_path, {})
+        self.cache: dict[str, list[str]] = cache if isinstance(cache, dict) else {}
+        self._sets: dict[str, list[str]] = {}
+        self._deletes: set[str] = set()
 
     def _save(self) -> None:
-        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-        self.cache_path.write_text(json.dumps(self.cache, indent=1))
+        """Merge this run's new and dropped examples into the file under its lock, so two
+        runs (or a run and another process) never drop each other's entries."""
+        from quiver.statefile import merge_keys, update_json
+
+        sets, deletes = dict(self._sets), set(self._deletes)
+        self.cache = update_json(self.cache_path, lambda disk: merge_keys(disk, sets, deletes), {}, indent=1)
+        self._sets.clear()
+        self._deletes.clear()
+
+    def egress(self) -> str:
+        """Where tool descriptions go, for the notice printed before anything is sent."""
+        return f"{self.base}/chat/completions (model {self.model})"
 
     def _chat(self, prompt: str) -> str:
+        if not self.base:
+            from quiver.errors import QuiverError
+
+            raise QuiverError(NO_ENDPOINT)
         body = {"model": self.model, "messages": [{"role": "user", "content": prompt}], "temperature": 0.7}
         headers = {"content-type": "application/json", "user-agent": "quiver/0.3"}
         if self.key:
@@ -135,11 +156,13 @@ class Expander:
                 n += 1
         return n
 
-    def generate(self, records: list[ToolRecord], progress=None, refresh: bool = False) -> int:
+    def generate(self, records: list[ToolRecord], progress=None, refresh: bool = False, on_send=None) -> int:
         """Write examples for every tool without examples for its *current* description: new
         tools and tools whose description changed (their old examples, still used for search
         until now, are replaced). ``refresh``: regenerate every tool's examples."""
         todo = [r for r in records if refresh or self.key_for(r) not in self.cache]
+        if todo and on_send:
+            on_send(len(todo))
         done = 0
         for i in range(0, len(todo), self.batch):
             chunk = todo[i : i + self.batch]
@@ -151,7 +174,11 @@ class Expander:
                     key = self.key_for(r)
                     for stale in [k for k in self.cache if k.startswith(f"{r.qualified}:") and k != key]:
                         del self.cache[stale]  # examples written for an older description
+                        self._deletes.add(stale)
+                        self._sets.pop(stale, None)
                     self.cache[key] = ex[: self.per_tool]
+                    self._sets[key] = self.cache[key]
+                    self._deletes.discard(key)
                     done += 1
             self._save()
             if progress:

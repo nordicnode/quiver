@@ -104,6 +104,17 @@ class FastEmbedder:
         return [[float(x) for x in v] for v in self._model.embed([pre + t for t in texts])]
 
 
+def _save_vectors(path: Path, cache: dict) -> None:
+    """Content-keyed vectors: merge (union) into the file under its lock, so processes
+    sharing the data directory add to one cache instead of replacing each other's."""
+    from quiver.statefile import merge_keys, update_json
+
+    try:
+        update_json(path, lambda disk: merge_keys(disk, cache))
+    except OSError as e:
+        log.warning("could not write vector cache %s: %s", path, e)
+
+
 def _norm(v: list[float]) -> list[float]:
     n = math.sqrt(sum(x * x for x in v)) or 1.0
     return [x / n for x in v]
@@ -143,8 +154,7 @@ class DenseIndex:
             for r, v in zip(todo, vecs, strict=True):
                 cache[f"{model}:{r.fingerprint()}:{len(r.expansions)}"] = _norm(v)
             if self.cache_path:
-                self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-                self.cache_path.write_text(json.dumps(cache))
+                _save_vectors(self.cache_path, cache)
         self._keys = [r.qualified for r in records]
         self._vecs = [cache[f"{model}:{r.fingerprint()}:{len(r.expansions)}"] for r in records]
         try:
@@ -170,7 +180,7 @@ class DenseIndex:
                 for t, v in zip(todo, vecs, strict=True):
                     cache[f"ex:{model}:{t}"] = _norm(v)
                 if self.cache_path:
-                    self.cache_path.write_text(json.dumps(cache))
+                    _save_vectors(self.cache_path, cache)
             if texts:
                 self._ex_matrix = np.asarray([cache[f"ex:{model}:{t}"] for t in texts], dtype="float32")
                 self._ex_owner = np.asarray(owners)

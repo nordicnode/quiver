@@ -218,9 +218,11 @@ piece, as before.
   reply to that first request arrives all at once instead of word by word.
 - In pinned mode, the proxy keeps its record of each conversation in memory. After a restart,
   each conversation misses the cache once.
-- `quiver expand` uses a free shared model by default, which may log what it receives. It only
-  sends tool names and descriptions, never your data. Set `QUIVER_LLM_BASE_URL`,
-  `QUIVER_LLM_MODEL` and `QUIVER_LLM_API_KEY` to use your own.
+- `quiver expand` sends nothing until you choose where: set `QUIVER_LLM_BASE_URL` (with
+  `QUIVER_LLM_MODEL`, `QUIVER_LLM_API_KEY`) to your own endpoint, or pass
+  `--use-default-endpoint` for the free shared model, a third party that may log what it
+  receives. It sends tool names, descriptions and parameter names, never your data, and
+  prints the endpoint and model before sending.
 
 ## Research notes
 
