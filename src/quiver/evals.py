@@ -133,7 +133,7 @@ def _score(name: str, loadouts: list[list[str]], k: int, tasks=None) -> Score:
     return Score(name, comp / len(tasks), rec / len(tasks), mean)
 
 
-def run(k: int = 8, retriever: HybridRetriever | None = None, tasks=None) -> list[Score]:
+def run(k: int = 8, retriever: HybridRetriever | None = None, tasks=None, signals: bool = True) -> list[Score]:
     tasks = tasks or TASKS
     records = demo_records()
     cat = Catalog()
@@ -146,6 +146,7 @@ def run(k: int = 8, retriever: HybridRetriever | None = None, tasks=None) -> lis
     retr.build(records)
     single = [[key for key, _ in retr.search(t, k)] for t, _ in tasks]
     planner = Planner(cat, retr, None)
+    planner.use_signals = signals
     planned = [[p.tool for p in planner.plan(t, max_tools=k)] for t, _ in tasks]
     return [
         _score("baseline: one BM25 search, top-k", base, k, tasks),
@@ -154,7 +155,7 @@ def run(k: int = 8, retriever: HybridRetriever | None = None, tasks=None) -> lis
     ]
 
 
-def misses(k: int = 8, retriever: HybridRetriever | None = None, tasks=None) -> list[tuple[str, list[str]]]:
+def misses(k: int = 8, retriever: HybridRetriever | None = None, tasks=None, signals: bool = True) -> list[tuple[str, list[str]]]:
     tasks = tasks or TASKS
     records = demo_records()
     cat = Catalog()
@@ -163,6 +164,7 @@ def misses(k: int = 8, retriever: HybridRetriever | None = None, tasks=None) -> 
     retr = retriever or HybridRetriever()
     retr.build(records)
     planner = Planner(cat, retr, None)
+    planner.use_signals = signals
     out = []
     for t, need in tasks:
         got = {p.tool for p in planner.plan(t, max_tools=k)}

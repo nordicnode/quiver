@@ -134,7 +134,27 @@ def _payload(server: str, tool: str, args: dict[str, Any]) -> Any:
         if "test" in cmd:
             return {"exit_code": 1, "stdout": "FAILED tests/test_api.py::test_login - AssertionError", "stderr": ""}
         return {"exit_code": 0, "stdout": f"ran: {cmd}", "stderr": ""}
-    return {"ok": True, "server": server, "tool": tool, "arguments": args}
+    canned = {
+        "list_workflow_runs": [{"run_id": 9001, "branch": "main", "conclusion": "failure", "failed_job_id": 555}],
+        "get_job_logs": {"job_id": 555, "log": "FAILED tests/test_api.py::test_login - KeyError: 'token' at src/auth.py:42"},
+        "list_events": [{"event_id": "ev_1", "summary": "Standup", "start": "2026-12-29T09:00"},
+                        {"event_id": "ev_2", "summary": "Meeting", "start": "2026-12-29T15:00"}],
+        "find_free_time": [{"start": "2026-12-30T14:00", "end": "2026-12-30T15:00"}],
+        "list_containers": [{"container": "web", "status": "exited"}, {"container": "api", "status": "running"}],
+        "slack_list_channels": [{"channel_id": "C01", "name": "general"}, {"channel_id": "C02", "name": "incidents"}],
+        "slack_get_channel_history": [{"ts": "1700.01", "user": "ana", "text": "outage update?", "thread_ts": "1700.01"}],
+        "slack_search_messages": [{"channel_id": "C02", "ts": "1700.01", "thread_ts": "1700.01", "text": "pricing decided"}],
+        "browser_snapshot": {"elements": [{"ref": "e1", "role": "button", "name": "Sign up"},
+                                          {"ref": "e2", "role": "textbox", "name": "Email"}]},
+        "jira_search": [{"issue_key": "PAY-17", "status": "In Progress"}],
+        "list_pull_requests": [{"pull_number": 31, "title": "Feature", "state": "open"}],
+        "sentry_list": [{"issue_id": "S-1", "title": "TypeError in checkout", "count": 812}],
+    }
+    if server == "sentry" and tool == "list_issues":
+        return {"result": canned["sentry_list"], "note": "Simulated test server."}
+    if tool in canned:
+        return {"result": canned[tool], "note": "Simulated test server."}
+    return {"ok": True, "tool": tool, "arguments": args, "note": "Simulated test server: the action succeeded."}
 
 
 def build_server(name: str) -> Server:

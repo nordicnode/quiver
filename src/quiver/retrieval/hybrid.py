@@ -15,21 +15,29 @@ from quiver.text import split_identifier
 
 
 class HybridRetriever:
-    def __init__(self, dense: DenseIndex | None = None, rrf_k: int = 20, depth: int = 120) -> None:
+    def __init__(
+        self, dense: DenseIndex | None = None, rrf_k: int = 20, depth: int = 120, reranker=None, rerank_depth: int = 25
+    ) -> None:
         self.bm25 = BM25Index()
         self.dense = dense
+        self.reranker = reranker
+        self.rerank_depth = rerank_depth
+        self.rerank_weight = 1.0
         self.rrf_k = rrf_k
         self.depth = depth
         self._names: dict[str, str] = {}
 
     @property
     def mode(self) -> str:
-        return "hybrid" if self.dense else "bm25"
+        m = "hybrid" if self.dense else "bm25"
+        return m + "+rerank" if self.reranker else m
 
     def build(self, records: list[ToolRecord]) -> None:
         self.bm25.build(records)
         if self.dense:
             self.dense.build(records)
+        if self.reranker:
+            self.reranker.build(records)
         self._names = {r.qualified: split_identifier(r.name).lower() for r in records}
 
     def search(self, query: str, limit: int = 15) -> list[tuple[str, float]]:
@@ -46,4 +54,10 @@ class HybridRetriever:
             if nm and f" {nm} " in ql:
                 fused[key] += 1.0 / self.rrf_k
         out = sorted(fused.items(), key=lambda x: (-x[1], x[0]))
+        if self.reranker and out:
+            head = [k for k, _ in out[: self.rerank_depth]]
+            order = self.reranker.rerank(query, head)
+            for rank, key in enumerate(order, start=1):
+                fused[key] += self.rerank_weight / (self.rrf_k + rank)
+            out = sorted(fused.items(), key=lambda x: (-x[1], x[0]))
         return out[:limit]

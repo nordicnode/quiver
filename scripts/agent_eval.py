@@ -1,0 +1,233 @@
+"""End-to-end agent benchmark: does a real model finish the task?
+
+Conditions (same model, same tasks, same fake servers):
+
+* ``all``    : every upstream tool is put straight into the model's tool list (no gateway);
+* ``search`` : a typical search gateway: one ``search_tools`` meta-tool doing plain BM25
+               over the task text, returning the top 8, plus ``call_tool``;
+* ``quiver`` : Quiver in loadout mode: ``quiver_find_tools`` loads tools into the list.
+
+A task counts as solved when the model has called every tool the task needs. We also log
+input tokens, turns and wrong-tool calls. The model is any OpenAI-compatible endpoint; the
+default is a free, keyless one (Kilo AI Gateway), so anyone can reproduce the run.
+
+    python scripts/agent_eval.py --conditions all,quiver --tasks blind --limit 10
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from quiver.catalog import Catalog  # noqa: E402
+from quiver.demo import _payload, demo_records  # noqa: E402
+from quiver.evals import HELDOUT, TASKS  # noqa: E402
+from quiver.evals_blind import BLIND  # noqa: E402
+from quiver.gateway import short_description, slim_schema  # noqa: E402
+from quiver.planner import Planner  # noqa: E402
+from quiver.reducer import Reducer, ResultStore  # noqa: E402
+from quiver.retrieval.bm25 import BM25Index  # noqa: E402
+from quiver.retrieval.hybrid import HybridRetriever  # noqa: E402
+
+BASE = os.environ.get("AGENT_BASE_URL", "https://ai-gateway.kilo.ai/api/v1")
+MODEL = os.environ.get("AGENT_MODEL", "nvidia/nemotron-3.5-super-vl:free")
+KEY = os.environ.get("AGENT_API_KEY", "")
+
+SYSTEM = (
+    "You are an agent that completes tasks by calling tools. The tools are connected to fake test "
+    "servers, so call them with plausible arguments (invent owner/repo names, ids and so on when the "
+    "task does not give them). Do every step of the task by calling tools; do not ask the user "
+    "questions. When every step is done, reply with a one-line summary and no tool call."
+)
+QUIVER_HINT = (
+    " Start by calling quiver_find_tools with the WHOLE task in plain words. The tools it finds are "
+    "added to your tool list; call them directly."
+)
+SEARCH_HINT = " Start by calling search_tools to find tools, then use call_tool to run them."
+
+
+# Equally good routes: a step counts as done if the model used the needed tool or one of these.
+ALTERNATIVES = {
+    "filesystem__edit_file": {"filesystem__write_file", "github__create_or_update_file", "github__push_files"},
+    "github__create_or_update_file": {"github__push_files"},
+    "github__push_files": {"github__create_or_update_file"},
+    "slack__slack_post_message": {"slack__slack_reply_to_thread"},
+    "browser__browser_take_screenshot": {"browser__browser_snapshot"},
+    "browser__browser_snapshot": {"browser__browser_take_screenshot"},
+    "browser__browser_type": {"browser__browser_fill_form"},
+    "browser__browser_fill_form": {"browser__browser_type"},
+    "filesystem__search_files": {"filesystem__list_directory"},
+    "postgres__describe_table": {"postgres__query"},
+    "github__list_issues": {"github__search_repositories"},
+}
+
+
+def step_done(need: str, called: list[str]) -> bool:
+    return need in called or bool(ALTERNATIVES.get(need, set()) & set(called))
+
+
+def chat(messages, tools, retries: int = 6):
+    body = {"model": MODEL, "messages": messages, "tools": tools, "temperature": 0}
+    data = json.dumps(body).encode()
+    headers = {"content-type": "application/json"}
+    if KEY:
+        headers["authorization"] = f"Bearer {KEY}"
+    for attempt in range(retries):
+        req = urllib.request.Request(f"{BASE}/chat/completions", data=data, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=180) as r:
+                return json.loads(r.read())
+        except Exception as e:  # rate limits and transient errors
+            wait = 20 * (attempt + 1)
+            print(f"    ! {type(e).__name__}: {str(e)[:120]}; retry in {wait}s", file=sys.stderr)
+            time.sleep(wait)
+    raise RuntimeError("model endpoint kept failing")
+
+
+def fn(name, desc, schema):
+    return {"type": "function", "function": {"name": name, "description": desc, "parameters": schema}}
+
+
+class World:
+    def __init__(self, retriever: HybridRetriever):
+        # The shell server is left out: a model can do almost anything through run_command,
+        # which makes "did it use the right tool" unanswerable. Tasks that need it are skipped.
+        self.records = [r for r in demo_records() if r.server != "shell"]
+        self.cat = Catalog()
+        for r in self.records:
+            self.cat.add(r)
+        retriever.build(self.records)
+        self.planner = Planner(self.cat, retriever)
+        self.bm25 = BM25Index()
+        self.bm25.build(self.records)
+        self.reducer = Reducer(ResultStore(None))
+
+    def tool_def(self, q):
+        r = self.cat.get(q)
+        return fn(q, f"[{r.server}] {short_description(r)}", slim_schema(r.input_schema))
+
+    def run_tool(self, q, args):
+        r = self.cat.get(q)
+        if r is None:
+            return f"Unknown tool {q}"
+        raw = json.dumps(_payload(r.server, r.name, args))
+        red = self.reducer.reduce(q, [{"type": "text", "text": raw}])
+        return "\n".join(c["text"] for c in red.content)
+
+
+def run_task(world: World, cond: str, task: str, max_turns: int = 12):
+    called: list[str] = []
+    wrong = 0
+    in_tok = 0
+    if cond == "all":
+        tools = [world.tool_def(r.qualified) for r in world.records]
+        sys_msg = SYSTEM
+    elif cond == "search":
+        tools = [
+            fn("search_tools", "Search the tool catalog. Returns tool names, descriptions and input schemas.",
+               {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}),
+            fn("call_tool", "Call a tool found with search_tools.",
+               {"type": "object", "properties": {"name": {"type": "string"}, "arguments": {"type": "object"}},
+                "required": ["name", "arguments"]}),
+        ]
+        sys_msg = SYSTEM + SEARCH_HINT
+    else:
+        tools = [fn("quiver_find_tools", "Find every tool needed for a task. Describe the WHOLE task. Loads them "
+                    "into your tool list.",
+                    {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]})]
+        sys_msg = SYSTEM + QUIVER_HINT
+    messages = [{"role": "system", "content": sys_msg}, {"role": "user", "content": task}]
+    loaded: list[str] = []
+    for turn in range(max_turns):
+        resp = chat(messages, tools)
+        in_tok += (resp.get("usage") or {}).get("prompt_tokens", 0)
+        msg = resp["choices"][0]["message"]
+        calls = msg.get("tool_calls") or []
+        messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls} if calls
+                        else {"role": "assistant", "content": msg.get("content") or ""})
+        if not calls:
+            break
+        for c in calls:
+            name = c["function"]["name"]
+            try:
+                args = json.loads(c["function"].get("arguments") or "{}")
+            except ValueError:
+                args = {}
+            if name == "quiver_find_tools":
+                picks = world.planner.plan(args.get("task", task), max_tools=8)
+                new = [p.tool for p in picks if p.tool not in loaded]
+                loaded += new
+                tools += [world.tool_def(q) for q in new]  # append-only
+                out = json.dumps({"loaded": new, "tools": [{"name": q, "description": world.cat.get(q).one_line()}
+                                                            for q in [p.tool for p in picks]]})
+            elif name == "search_tools":
+                hits = [k for k, _ in world.bm25.search(args.get("query", ""), 8, expand=False)]
+                out = json.dumps([{"name": q, "description": short_description(world.cat.get(q)),
+                                   "input_schema": slim_schema(world.cat.get(q).input_schema)} for q in hits])
+            elif name == "call_tool":
+                q = args.get("name", "")
+                rec = world.cat.resolve(q)
+                if rec:
+                    called.append(rec.qualified)
+                    out = world.run_tool(rec.qualified, args.get("arguments") or {})
+                else:
+                    wrong += 1
+                    out = f"Unknown tool {q}"
+            else:
+                rec = world.cat.get(name)
+                if rec:
+                    called.append(name)
+                    out = world.run_tool(name, args)
+                else:
+                    wrong += 1
+                    out = f"Unknown tool {name}"
+            messages.append({"role": "tool", "tool_call_id": c.get("id", "x"), "content": out[:6000]})
+    return called, wrong, in_tok, turn + 1
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--conditions", default="all,search,quiver")
+    ap.add_argument("--tasks", default="blind", choices=["blind", "heldout", "tuned"])
+    ap.add_argument("--limit", type=int, default=25)
+    ap.add_argument("--dense", default="snowflake/snowflake-arctic-embed-m")
+    ap.add_argument("--out", default="evals/agent_results.jsonl")
+    args = ap.parse_args()
+    tasks = [t for t in {"blind": BLIND, "heldout": HELDOUT, "tuned": TASKS}[args.tasks]
+             if not any(n.startswith("shell__") for n in t[1])][: args.limit]
+    retr = HybridRetriever()
+    if args.dense != "none":
+        from quiver.retrieval.dense import DenseIndex, FastEmbedder
+
+        retr = HybridRetriever(DenseIndex(FastEmbedder(args.dense)))
+    world = World(retr)
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    summary = {}
+    with open(args.out, "a") as f:
+        for cond in args.conditions.split(","):
+            solved = toks = wrongs = 0
+            for i, (task, need) in enumerate(tasks):
+                called, wrong, in_tok, turns = run_task(world, cond, task)
+                ok = all(step_done(n, called) for n in need)
+                solved += ok
+                toks += in_tok
+                wrongs += wrong
+                row = {"model": MODEL, "cond": cond, "task": task, "need": need, "called": called, "ok": ok,
+                       "wrong": wrong, "input_tokens": in_tok, "turns": turns, "ts": time.time()}
+                f.write(json.dumps(row) + "\n")
+                f.flush()
+                print(f"[{cond}] {i + 1}/{len(tasks)} {'OK ' if ok else 'MISS'} tok={in_tok:6} {task[:60]}", flush=True)
+            summary[cond] = {"solved": solved / len(tasks), "avg_input_tokens": toks / len(tasks), "wrong_calls": wrongs}
+            print(cond, summary[cond], flush=True)
+    print(json.dumps(summary, indent=1))
+
+
+if __name__ == "__main__":
+    main()

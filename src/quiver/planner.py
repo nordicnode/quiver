@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from quiver.catalog import Catalog
 from quiver.retrieval.hybrid import HybridRetriever
 from quiver.text import tokenize
+from quiver.signals import AppVocabulary, affordance, extract_entities, producers_for, required_ids, supplied
 from quiver.usage import UsageStore
 
 _SPLIT = re.compile(
@@ -63,17 +64,57 @@ class Planner:
         self, catalog: Catalog, retriever: HybridRetriever, usage: UsageStore | None = None, floor: float = 0.35
     ) -> None:
         self.floor = floor
+        self.use_signals = True
+        self._vocab: AppVocabulary | None = None
+        self._vocab_key: tuple | None = None
         self.catalog = catalog
         self.retriever = retriever
         self.usage = usage
 
+    def vocab(self) -> AppVocabulary:
+        key = (id(self.catalog), len(self.catalog))
+        if self._vocab is None or self._vocab_key != key:
+            self._vocab = AppVocabulary(self.catalog)
+            self._vocab_key = key
+        return self._vocab
+
+    def _search(self, text: str, task_affinity: dict[str, int], entities: dict) -> list[tuple[str, float]]:
+        base = self.retriever.search(text, 30)
+        if not self.use_signals or not base:
+            return base[:15]
+        aff = self.vocab().affinity(text) or {}
+        paths: list[tuple[float, list[str]]] = [(1.0, [k for k, _ in base])]
+        if aff:
+            # The request names an app: that app's tools first, in retrieval order, then the rest.
+            pref = [k for k, _ in base if (r := self.catalog.get(k)) and r.server in aff]
+            # Tools of the named app that retrieval missed entirely still get a chance.
+            seen = set(pref)
+            extra = [q for q, _ in self.retriever.bm25.search(text, 60) if q not in seen
+                     and (r := self.catalog.get(q)) and r.server in aff]
+            paths.append((1.0, pref + extra[:5]))
+        elif task_affinity:
+            pref = [k for k, _ in base if (r := self.catalog.get(k)) and r.server in task_affinity]
+            paths.append((0.5, pref))
+        if entities:
+            fit = [k for k, _ in base if (r := self.catalog.get(k)) and affordance(r, entities)]
+            if fit:
+                paths.append((0.5, fit))
+        k_rrf = 20
+        fused: dict[str, float] = {}
+        for w, ranking in paths:
+            for rank, key in enumerate(ranking, 1):
+                fused[key] = fused.get(key, 0.0) + w / (k_rrf + rank)
+        return sorted(fused.items(), key=lambda x: (-x[1], x[0]))[:15]
+
     def plan(self, task: str, max_tools: int = 8, exclude: set[str] | None = None) -> list[Pick]:
         exclude = exclude or set()
         intents = decompose(task)
+        entities = extract_entities(task) if self.use_signals else {}
+        task_aff = self.vocab().affinity(task) if self.use_signals else {}
         per_intent: list[list[tuple[str, float]]] = []
         for intent in intents:
-            per_intent.append([(k, s) for k, s in self.retriever.search(intent, 15) if k not in exclude])
-        whole = [(k, s) for k, s in self.retriever.search(task, 15) if k not in exclude]
+            per_intent.append([(k, s) for k, s in self._search(intent, task_aff, extract_entities(intent) if self.use_signals else {}) if k not in exclude])
+        whole = [(k, s) for k, s in self._search(task, task_aff, entities) if k not in exclude]
 
         picks: dict[str, Pick] = {}
 
@@ -120,7 +161,23 @@ class Planner:
                 if not progressed:
                     return
 
-        fill(range(0, 2))
+        fill(range(0, 1))
+
+        # 2b. Prerequisite closure: a chosen tool that needs an ID the request doesn't give
+        #     brings the read tool that produces that ID.
+        if self.use_signals:
+            for q in list(picks):
+                rec = self.catalog.get(q)
+                if not rec:
+                    continue
+                for param in required_ids(rec):
+                    if supplied(param, entities, task):
+                        continue
+                    for prod in producers_for(rec, param, self.catalog):
+                        if len(picks) < max_tools and prod.qualified not in exclude:
+                            add(prod.qualified, picks[q].score * 0.98, f"provides {param} for {q}")
+
+        fill(range(1, 2))
 
         # 3. Companions and likely next steps, from this user's sessions, before deeper ranks.
         if self.usage and len(picks) < max_tools:

@@ -19,6 +19,17 @@ log = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "BAAI/bge-small-en-v1.5"
 QUERY_PREFIX = "Represent this request for finding the tools that can do it: "
+# Models that were trained with their own query instruction format.
+QUERY_PREFIXES = {
+    "Qwen/Qwen3-Embedding-0.6B": "Instruct: Given a user request, retrieve the tools needed to carry it out\nQuery: ",
+    "Qwen/Qwen3-Embedding-0.6B-Q": "Instruct: Given a user request, retrieve the tools needed to carry it out\nQuery: ",
+    "nomic-ai/nomic-embed-text-v1.5": "search_query: ",
+    "nomic-ai/nomic-embed-text-v1.5-Q": "search_query: ",
+    "snowflake/snowflake-arctic-embed-m": "Represent this sentence for searching relevant passages: ",
+    "snowflake/snowflake-arctic-embed-s": "Represent this sentence for searching relevant passages: ",
+    "mixedbread-ai/mxbai-embed-large-v1": "Represent this sentence for searching relevant passages: ",
+}
+DOC_PREFIXES = {"nomic-ai/nomic-embed-text-v1.5": "search_document: ", "nomic-ai/nomic-embed-text-v1.5-Q": "search_document: "}
 
 
 class Embedder(Protocol):
@@ -43,10 +54,12 @@ class FastEmbedder:
         self.name = model
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        return [list(map(float, v)) for v in self._model.embed(texts)]
+        pre = DOC_PREFIXES.get(self.name, "")
+        return [list(map(float, v)) for v in self._model.embed([pre + t for t in texts])]
 
     def embed_query(self, text: str) -> list[float]:
-        return [float(x) for x in next(iter(self._model.embed([QUERY_PREFIX + text])))]
+        pre = QUERY_PREFIXES.get(self.name, QUERY_PREFIX)
+        return [float(x) for x in next(iter(self._model.embed([pre + text])))]
 
 
 def _norm(v: list[float]) -> list[float]:

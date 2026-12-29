@@ -1,0 +1,163 @@
+"""Structural signals that pure text retrieval misses. Quiver's own inventions:
+
+* **App affinity**: when a request names an app ("in Slack", "the Jira ticket", "our docker
+  container"), tools of that server rank higher. Each server's vocabulary is learned
+  automatically from the catalog: words that appear almost only in that server's tools.
+
+* **Argument affordance**: concrete things in the request (a URL, an email, a #channel, a
+  Jira key, "PR 87", a file path, a time) are matched to the parameters that take them, so
+  "open example.com" favours the tool with a ``url`` parameter.
+
+* **Prerequisite closure**: a write tool usually needs an ID it cannot invent. When a chosen
+  tool requires an ID-like parameter (``event_id``, ``thread_ts``, ``channel_id``, ``ref``)
+  that the request does not supply, the read tool on the same server that produces that ID
+  joins the loadout ("move my meeting" needs ``list_events`` before ``update_event``).
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter, defaultdict
+
+from quiver.catalog import Catalog, ToolRecord
+from quiver.text import split_identifier, tokenize
+
+# ---------------------------------------------------------------- app affinity
+
+GENERIC = set(tokenize(
+    "list get create update delete add remove search find read write file new existing set details run "
+    "message issue name type status result data item items info specific multiple single current page"
+))
+
+
+class AppVocabulary:
+    def __init__(self, catalog: Catalog, purity: float = 0.75, min_tools: int = 2) -> None:
+        by_server: dict[str, Counter] = defaultdict(Counter)
+        for rec in catalog:
+            toks = set(tokenize(f"{rec.server} {rec.name} {rec.description}"))
+            by_server[rec.server].update(toks)
+        total: Counter = Counter()
+        for c in by_server.values():
+            total.update(c)
+        self.vocab: dict[str, set[str]] = {}
+        for server, c in by_server.items():
+            words = set(tokenize(server))
+            for w, n in c.items():
+                if w in GENERIC or len(w) < 3:
+                    continue
+                if n >= min_tools and n / total[w] >= purity:
+                    words.add(w)
+            self.vocab[server] = words
+
+    def affinity(self, text: str) -> dict[str, int]:
+        toks = set(tokenize(text))
+        out = {s: len(toks & v) for s, v in self.vocab.items()}
+        return {s: n for s, n in out.items() if n}
+
+
+# ---------------------------------------------------------------- entities
+
+ENTITY_PATTERNS: list[tuple[str, re.Pattern]] = [
+    ("url", re.compile(r"\bhttps?://\S+|\b[a-z0-9-]+\.(?:com|org|net|io|dev|app|ai|co)\b", re.I)),
+    ("email", re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.]+\b")),
+    ("channel", re.compile(r"(?<![\w&])#[a-z][\w-]+")),
+    ("ticket_key", re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")),
+    ("pr_number", re.compile(r"\b(?:PR|pull request|pr)\s*#?\d+\b")),
+    ("issue_number", re.compile(r"\bissue\s*#?\d+\b", re.I)),
+    ("path", re.compile(r"(?:\./|/|\b)[\w.-]+/[\w./-]+|\b[\w-]+\.(?:py|js|ts|tsx|json|ya?ml|toml|md|txt|csv|env|sql|cfg|ini|lock)\b")),
+    ("time", re.compile(r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b(?:tomorrow|today|tonight|yesterday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next week|this week)\b", re.I)),
+    ("port", re.compile(r"\bport\s+\d{2,5}\b", re.I)),
+    ("table", re.compile(r"\b\w+\s+table\b", re.I)),
+    ("command", re.compile(r"`[^`]+`|\b(?:npm|pip|pytest|make|cargo|go|uv|yarn|pnpm)\s+\w+", re.I)),
+]
+
+# Which parameter-name words accept which entity.
+ENTITY_PARAMS: dict[str, set[str]] = {
+    "url": {"url", "uri", "link", "href"},
+    "email": {"email", "attendee", "attendees", "assignee", "reviewer", "reviewers"},
+    "channel": {"channel", "channel_id"},
+    "ticket_key": {"issue_key", "key", "jira"},
+    "pr_number": {"pull_number", "pr", "pull"},
+    "issue_number": {"issue_number"},
+    "path": {"path", "file", "filename", "source", "destination", "files"},
+    "time": {"start", "end", "time_min", "time_max", "time", "date", "when", "duration_minutes"},
+    "port": {"ports", "port"},
+    "table": {"table", "sql"},
+    "command": {"command", "cmd"},
+}
+
+
+def extract_entities(text: str) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for kind, rx in ENTITY_PATTERNS:
+        found = rx.findall(text)
+        if found:
+            out[kind] = found
+    if "url" in out and "email" in out:  # the domain of an email is not a URL
+        out["url"] = [u for u in out["url"] if not any(u in e for e in out["email"])] or out.pop("url")
+        if not out.get("url"):
+            out.pop("url", None)
+    return out
+
+
+def _param_words(rec: ToolRecord) -> set[str]:
+    words = set()
+    for p in rec.param_names:
+        words.add(p.lower())
+        words.update(w.lower() for w in split_identifier(p).split())
+    return words
+
+
+def affordance(rec: ToolRecord, entities: dict[str, list[str]]) -> int:
+    pw = _param_words(rec)
+    return sum(1 for kind in entities if ENTITY_PARAMS.get(kind, set()) & pw)
+
+
+# ---------------------------------------------------------------- prerequisites
+
+ID_PARAM = re.compile(r"(?:^|_)(id|key|ts|ref|number|sha|cursor)$")
+PRODUCER_PREFIX = ("list", "search", "get", "find", "snapshot", "describe", "query")
+
+
+def required_ids(rec: ToolRecord) -> list[str]:
+    req = (rec.input_schema or {}).get("required") or []
+    return [p for p in req if ID_PARAM.search(p.lower())]
+
+
+def _is_producer(rec: ToolRecord) -> bool:
+    toks = [w.lower() for w in split_identifier(rec.name).split()]
+    return any(t.startswith(PRODUCER_PREFIX) for t in toks[:2]) or rec.read_only is True
+
+
+def producers_for(rec: ToolRecord, param: str, catalog: Catalog) -> list[ToolRecord]:
+    """Read tools on the same server likely to output ``param`` for ``rec``."""
+    noun = set(tokenize(re.sub(ID_PARAM, "", param.lower()))) - GENERIC
+    candidates = [r for r in catalog if r.server == rec.server and r.qualified != rec.qualified and _is_producer(r)]
+    scored = []
+    for r in candidates:
+        rt = set(tokenize(f"{r.name} {r.description}"))
+        overlap = len(noun & rt) if noun else 0
+        name_overlap = len(noun & set(tokenize(r.name))) if noun else 0
+        # "ref"/"ts"-style params with no noun: fall back to a snapshot/history-style reader.
+        generic_reader = not noun and bool({"snapshot", "history", "list"} & set(tokenize(r.name)))
+        score = 2 * name_overlap + overlap + (1 if generic_reader else 0)
+        if score:
+            # Prefer list/search over get (a get usually needs the same ID).
+            if r.name.lower().startswith(("list", "search", "find")) or "list" in r.name.lower() or "snapshot" in r.name.lower():
+                score += 1
+            if ID_PARAM.search(" ".join(required_ids(r))):
+                score -= 1
+            scored.append((score, r.qualified, r))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [r for _s, _q, r in scored[:1]]
+
+
+def supplied(param: str, entities: dict[str, list[str]], text: str) -> bool:
+    p = param.lower()
+    for kind, names in ENTITY_PARAMS.items():
+        if kind in entities and (p in names or any(n in p for n in names if len(n) > 3)):
+            return True
+    # A bare number in the request can satisfy *_number / *_id.
+    if re.search(r"\b\d+\b", text) and p.endswith(("number", "_id")):
+        return bool(re.search(rf"\b{re.escape(p.split('_')[0])}\w*\s*#?\d+", text, re.I))
+    return False
