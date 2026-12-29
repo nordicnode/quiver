@@ -138,9 +138,13 @@ class Isotonic:
 class UsageLane:
     """Past requests as a separate, calibrated retrieval channel (see the module docstring)."""
 
-    def __init__(self, neighbours: int = 10, feature: str = "max", prior: float = 2.0, min_logs: int = 20) -> None:
-        if feature not in ("max", "noisy-or"):
+    def __init__(self, neighbours: int = 10, feature: str = "max", prior: float = 2.0, min_logs: int = 20,
+                 fusion: str = "prp") -> None:
+        if feature not in ("max", "noisy-or", "vote"):
             raise ValueError(f"unknown feature {feature!r}")
+        if fusion != "prp" and not (fusion.startswith("slots-") and fusion[6:].isdigit()):
+            raise ValueError(f"unknown fusion {fusion!r}")
+        self.fusion = fusion
         self.neighbours = neighbours
         self.feature = feature
         self.prior = prior
@@ -171,14 +175,20 @@ class UsageLane:
 
     def _features(self, query: str, skip: int | None = None) -> dict[str, float]:
         out: dict[str, float] = {}
+        total = 0.0
         for d, sim in self.index.similar(query, self.neighbours, skip=skip):
             if sim <= 0:
                 continue
+            total += sim
             for tool in self.logs[d][1]:
                 if self.feature == "max":
                     out[tool] = max(out.get(tool, 0.0), sim)
+                elif self.feature == "vote":  # TIFU-KNN-style similarity-weighted vote
+                    out[tool] = out.get(tool, 0.0) + sim
                 else:
                     out[tool] = 1.0 - (1.0 - out.get(tool, 0.0)) * (1.0 - sim)
+        if self.feature == "vote" and total > 0:
+            out = {t: v / total for t, v in out.items()}
         return out
 
     def evidence(self, query: str) -> dict[str, float]:
@@ -226,6 +236,13 @@ class UsageLane:
         """Merge main's ranking with lane evidence: (tool, fused probability, lane p), best
         first, at most ``budget``. Returns main's order untouched when nothing in ``lane``
         is worth more than main's own pick at that rank."""
+        if self.fusion.startswith("slots-") and lane:
+            # Repeat/explore with reserved slots: memory's best take the first s places.
+            s = int(self.fusion[6:])
+            mem = [t for t, _ in sorted(lane.items(), key=lambda x: (-x[1], x[0]))
+                   if allowed is None or allowed(t) or t in main][:s]
+            rest = [t for t in main if t not in mem]
+            return [(t, lane.get(t, 0.0), lane.get(t, 0.0)) for t in (mem + rest)[:budget]]
         q = self._main_q.get(budget) or []
         if not q or not lane:  # nothing to weigh the lane against, or nothing from it
             return [(t, 0.0, 0.0) for t in list(main)[:budget]]

@@ -217,6 +217,8 @@ def main() -> None:
                         comp = sum(c for c, _ in sel) / len(sel)
                         rec = sum(r for _, r in sel) / len(sel)
                         cells.append(f"@{k} complete {comp:5.1%} recall {rec:5.1%}")
+                if not cells:
+                    continue
                 name = f"{label}, {gname}" if gname else label
                 tail = "" if gname else f"   ({ms:.0f} ms/request)"
                 print(f"  {name:30} " + "   ".join(cells) + tail, flush=True)

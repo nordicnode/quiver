@@ -120,3 +120,12 @@ def test_planner_without_logs_is_unchanged():
     on, off = _demo_planner(UsageStore(), True), _demo_planner(UsageStore(), False)
     for task in ("find the failing test, fix it, then open a PR", "post the weekly numbers to #finance"):
         assert [p.tool for p in on.plan(task, 8)] == [p.tool for p in off.plan(task, 8)]
+
+
+def test_vote_feature_and_reserved_slots():
+    lane = UsageLane(feature="vote", fusion="slots-1").fit(_logs())
+    ev = lane.evidence("email the quarterly report to the oslo office")
+    assert ev["mail__send"] > 0.5
+    main = ["a", "b", "c"]
+    assert [t for t, *_ in lane.fuse(main, {}, 3)] == main
+    assert [t for t, *_ in lane.fuse(main, {"z": 0.01, "y": 0.02}, 3)] == ["y", "a", "b"]
