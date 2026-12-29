@@ -20,8 +20,8 @@ used for the training data, the eval suite and models.
 **Windows (PowerShell)**
 
 ```powershell
-cd path\to\quiver
-git checkout trained-retriever
+git clone https://github.com/nordicnode/quiver
+cd quiver
 py -3.12 -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
@@ -33,8 +33,8 @@ python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_
 **Linux (bash)**
 
 ```bash
-cd path/to/quiver
-git checkout trained-retriever
+git clone https://github.com/nordicnode/quiver
+cd quiver
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
