@@ -14,7 +14,7 @@ settings:
   expose: loadout        # loadout | meta | all
   max_tools: 8
   pinned: [github__get_me]
-  dense: { backend: fastembed, model: BAAI/bge-small-en-v1.5 }   # or backend: none
+  dense: { backend: fastembed, model: snowflake/snowflake-arctic-embed-m }   # or backend: none
   result_budget_chars: 12000
   policies:
     github__list_issues: { fields: [number, title, state, user.login], max_items: 30 }

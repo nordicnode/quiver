@@ -17,7 +17,7 @@ from quiver.catalog import ToolRecord
 
 log = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "BAAI/bge-small-en-v1.5"
+DEFAULT_MODEL = "snowflake/snowflake-arctic-embed-m"
 QUERY_PREFIX = "Represent this request for finding the tools that can do it: "
 # Models that were trained with their own query instruction format.
 QUERY_PREFIXES = {
