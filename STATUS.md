@@ -2,6 +2,27 @@
 
 Living report, updated as work lands. Newest first.
 
+## 2026-12-29: snapshot-statefile (HANDOFF item 6)
+
+**Done**
+- **Catalog snapshot writes through `quiver.statefile`.** `Snapshot.save` no longer writes
+  its own shared `.tmp` file and replaces it: it merges this process's new entries into
+  `<data_dir>/catalog-snapshot.json` with `update_json` (inter-process lock, unique temp
+  file, fsync, private permissions), reading the file as it is on disk now. Entries other
+  processes saved for configured servers are kept; for a server both recorded, the newer
+  observation (by `fetched`) wins; servers no longer configured are still dropped. The data
+  directory is created 0700 and the snapshot and lock files are 0600, so concurrent
+  searches or gateways no longer clobber each other's entries or crash on the shared temp
+  name.
+- Tests: concurrent process writers keep every server, two writers merge, newer
+  observation wins, private dir/file/lock permissions, wrong-format file replaced; 264
+  tests pass, ruff clean.
+
+**Limits**
+- The snapshot's `screen` key stays one per file: the last save sets it, so a change to
+  `approvals.json` or the screen settings still makes all entries stale until re-fetched
+  (as before).
+
 ## 2026-12-29 (evening): handoff
 
 Development is being handed to another coding agent. Current state, measured results and the
