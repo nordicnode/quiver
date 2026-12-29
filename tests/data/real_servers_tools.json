@@ -1,0 +1,1653 @@
+[
+ {
+  "annotations": {
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Read the complete contents of a file as text. DEPRECATED: Use read_text_file instead.",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "head": {
+     "description": "If provided, returns only the first N lines of the file",
+     "type": "number"
+    },
+    "path": {
+     "type": "string"
+    },
+    "tail": {
+     "description": "If provided, returns only the last N lines of the file",
+     "type": "number"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "read_file",
+  "server": "filesystem",
+  "title": "Read File (Deprecated)"
+ },
+ {
+  "annotations": {
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Read the complete contents of a file from the file system as text. Handles various text encodings and provides detailed error messages if the file cannot be read. Use this tool when you need to examine the contents of a single file. Use the 'head' parameter to read only the first N lines of a file, or the 'tail' parameter to read only the last N lines of a file. Operates on the file as text regardless of extension. Only works within allowed directories.",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "head": {
+     "description": "If provided, returns only the first N lines of the file",
+     "type": "number"
+    },
+    "path": {
+     "type": "string"
+    },
+    "tail": {
+     "description": "If provided, returns only the last N lines of the file",
+     "type": "number"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "read_text_file",
+  "server": "filesystem",
+  "title": "Read Text File"
+ },
+ {
+  "annotations": {
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Read a file and return it as a base64-encoded content block with its MIME type. Image and audio files are returned as image/audio content; any other file type is returned as an embedded resource. Only works within allowed directories.",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "path": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "read_media_file",
+  "server": "filesystem",
+  "title": "Read Media File"
+ },
+ {
+  "annotations": {
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Read the contents of multiple files simultaneously. This is more efficient than reading files one by one when you need to analyze or compare multiple files. Each file's content is returned with its path as a reference. Failed reads for individual files won't stop the entire operation. Only works within allowed directories.",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "paths": {
+     "description": "Array of file paths to read. Each path must be a string pointing to a valid file within allowed directories.",
+     "items": {
+      "type": "string"
+     },
+     "minItems": 1,
+     "type": "array"
+    }
+   },
+   "required": [
+    "paths"
+   ],
+   "type": "object"
+  },
+  "name": "read_multiple_files",
+  "server": "filesystem",
+  "title": "Read Multiple Files"
+ },
+ {
+  "annotations": {
+   "destructiveHint": true,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Create a new file or completely overwrite an existing file with new content. Use with caution as it will overwrite existing files without warning. Handles text content with proper encoding. Only works within allowed directories.",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "content": {
+     "type": "string"
+    },
+    "path": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "path",
+    "content"
+   ],
+   "type": "object"
+  },
+  "name": "write_file",
+  "server": "filesystem",
+  "title": "Write File"
+ },
+ {
+  "annotations": {
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Make line-based edits to a text file. Each edit replaces exact line sequences with new content. Returns a git-style diff showing the changes made. Only works within allowed directories.",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "dryRun": {
+     "default": false,
+     "description": "Preview changes using git-style diff format",
+     "type": "boolean"
+    },
+    "edits": {
+     "items": {
+      "properties": {
+       "newText": {
+        "description": "Text to replace with",
+        "type": "string"
+       },
+       "oldText": {
+        "description": "Text to search for - must match exactly",
+        "type": "string"
+       }
+      },
+      "required": [
+       "oldText",
+       "newText"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "path": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "path",
+    "edits"
+   ],
+   "type": "object"
+  },
+  "name": "edit_file",
+  "server": "filesystem",
+  "title": "Edit File"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Create a new directory or ensure a directory exists. Can create multiple nested directories in one operation. If the directory already exists, this operation will succeed silently. Perfect for setting up directory structures for projects or ensuring required paths exist. Only works within allowed directories.",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "path": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "create_directory",
+  "server": "filesystem",
+  "title": "Create Directory"
+ },
+ {
+  "annotations": {
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Get a detailed listing of all files and directories in a specified path. Results clearly distinguish between files and directories with [FILE] and [DIR] prefixes. This tool is essential for understanding directory structure and finding specific files within a directory. Only works within allowed directories.",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "path": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "list_directory",
+  "server": "filesystem",
+  "title": "List Directory"
+ },
+ {
+  "annotations": {
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Get a detailed listing of all files and directories in a specified path, including sizes. Results clearly distinguish between files and directories with [FILE] and [DIR] prefixes. This tool is useful for understanding directory structure and finding specific files within a directory. Only works within allowed directories.",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "path": {
+     "type": "string"
+    },
+    "sortBy": {
+     "default": "name",
+     "description": "Sort entries by name or size",
+     "enum": [
+      "name",
+      "size"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "list_directory_with_sizes",
+  "server": "filesystem",
+  "title": "List Directory with Sizes"
+ },
+ {
+  "annotations": {
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Get a recursive tree view of files and directories as a JSON structure. Each entry includes 'name', 'type' (file/directory), and 'children' for directories. Files have no children array, while directories always have a children array (which may be empty). The output is formatted with 2-space indentation for readability. Only works within allowed directories.",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "excludePatterns": {
+     "default": [],
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "path": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "directory_tree",
+  "server": "filesystem",
+  "title": "Directory Tree"
+ },
+ {
+  "annotations": {
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Move or rename files and directories. Can move files between directories and rename them in a single operation. If the destination exists, the operation will fail. Works across different directories and can be used for simple renaming within the same directory. Both source and destination must be within allowed directories.",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "destination": {
+     "type": "string"
+    },
+    "source": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "source",
+    "destination"
+   ],
+   "type": "object"
+  },
+  "name": "move_file",
+  "server": "filesystem",
+  "title": "Move File"
+ },
+ {
+  "annotations": {
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Recursively search for files and directories matching a pattern. The patterns should be glob-style patterns that match paths relative to the working directory. Use pattern like '*.ext' to match files in current directory, and '**/*.ext' to match files in all subdirectories. Returns full paths to all matching items. Great for finding files when you don't know their exact location. Only searches within allowed directories.",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "excludePatterns": {
+     "default": [],
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "path": {
+     "type": "string"
+    },
+    "pattern": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "path",
+    "pattern"
+   ],
+   "type": "object"
+  },
+  "name": "search_files",
+  "server": "filesystem",
+  "title": "Search Files"
+ },
+ {
+  "annotations": {
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Retrieve detailed metadata about a file or directory. Returns comprehensive information including size, creation time, last modified time, permissions, and type. This tool is perfect for understanding file characteristics without reading the actual content. Only works within allowed directories.",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "path": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ],
+   "type": "object"
+  },
+  "name": "get_file_info",
+  "server": "filesystem",
+  "title": "Get File Info"
+ },
+ {
+  "annotations": {
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Returns the list of directories that this server is allowed to access. Subdirectories within these allowed directories are also accessible. Use this to understand which directories and their nested paths are available before trying to access files.",
+  "input_schema": {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {},
+   "type": "object"
+  },
+  "name": "list_allowed_directories",
+  "server": "filesystem",
+  "title": "List Allowed Directories"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Create multiple new entities in the knowledge graph. An entity whose name already exists, or repeats an earlier entity in the same call, is skipped and its observations are not added; the result lists the skipped names in `skipped`. Use add_observations to add observations to an existing entity.",
+  "input_schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "properties": {
+    "entities": {
+     "items": {
+      "properties": {
+       "entityType": {
+        "description": "The type of the entity",
+        "type": "string"
+       },
+       "name": {
+        "description": "The name of the entity",
+        "type": "string"
+       },
+       "observations": {
+        "description": "An array of observation contents associated with the entity",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       }
+      },
+      "required": [
+       "name",
+       "entityType",
+       "observations"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "entities"
+   ],
+   "type": "object"
+  },
+  "name": "create_entities",
+  "server": "memory",
+  "title": "Create Entities"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Create multiple new relations between entities in the knowledge graph. Relations should be in active voice",
+  "input_schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "properties": {
+    "relations": {
+     "items": {
+      "properties": {
+       "from": {
+        "description": "The name of the entity where the relation starts",
+        "type": "string"
+       },
+       "relationType": {
+        "description": "The type of the relation",
+        "type": "string"
+       },
+       "to": {
+        "description": "The name of the entity where the relation ends",
+        "type": "string"
+       }
+      },
+      "required": [
+       "from",
+       "to",
+       "relationType"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "relations"
+   ],
+   "type": "object"
+  },
+  "name": "create_relations",
+  "server": "memory",
+  "title": "Create Relations"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Add new observations to existing entities in the knowledge graph",
+  "input_schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "properties": {
+    "observations": {
+     "items": {
+      "properties": {
+       "contents": {
+        "description": "An array of observation contents to add",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       "entityName": {
+        "description": "The name of the entity to add the observations to",
+        "type": "string"
+       }
+      },
+      "required": [
+       "entityName",
+       "contents"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "observations"
+   ],
+   "type": "object"
+  },
+  "name": "add_observations",
+  "server": "memory",
+  "title": "Add Observations"
+ },
+ {
+  "annotations": {
+   "destructiveHint": true,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Delete multiple entities and their associated relations from the knowledge graph",
+  "input_schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "properties": {
+    "entityNames": {
+     "description": "An array of entity names to delete",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "entityNames"
+   ],
+   "type": "object"
+  },
+  "name": "delete_entities",
+  "server": "memory",
+  "title": "Delete Entities"
+ },
+ {
+  "annotations": {
+   "destructiveHint": true,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Delete specific observations from entities in the knowledge graph",
+  "input_schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "properties": {
+    "deletions": {
+     "items": {
+      "properties": {
+       "entityName": {
+        "description": "The name of the entity containing the observations",
+        "type": "string"
+       },
+       "observations": {
+        "description": "An array of observations to delete",
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       }
+      },
+      "required": [
+       "entityName",
+       "observations"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "deletions"
+   ],
+   "type": "object"
+  },
+  "name": "delete_observations",
+  "server": "memory",
+  "title": "Delete Observations"
+ },
+ {
+  "annotations": {
+   "destructiveHint": true,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Delete multiple relations from the knowledge graph",
+  "input_schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "properties": {
+    "relations": {
+     "description": "An array of relations to delete",
+     "items": {
+      "properties": {
+       "from": {
+        "description": "The name of the entity where the relation starts",
+        "type": "string"
+       },
+       "relationType": {
+        "description": "The type of the relation",
+        "type": "string"
+       },
+       "to": {
+        "description": "The name of the entity where the relation ends",
+        "type": "string"
+       }
+      },
+      "required": [
+       "from",
+       "to",
+       "relationType"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "relations"
+   ],
+   "type": "object"
+  },
+  "name": "delete_relations",
+  "server": "memory",
+  "title": "Delete Relations"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Read the entire knowledge graph",
+  "input_schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "properties": {},
+   "type": "object"
+  },
+  "name": "read_graph",
+  "server": "memory",
+  "title": "Read Graph"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Search for nodes in the knowledge graph based on a query",
+  "input_schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "properties": {
+    "query": {
+     "description": "The search query to match against entity names, types, and observation content",
+     "maxLength": 2048,
+     "type": "string"
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object"
+  },
+  "name": "search_nodes",
+  "server": "memory",
+  "title": "Search Nodes"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Open specific nodes in the knowledge graph by their names",
+  "input_schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "properties": {
+    "names": {
+     "description": "An array of entity names to retrieve",
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    }
+   },
+   "required": [
+    "names"
+   ],
+   "type": "object"
+  },
+  "name": "open_nodes",
+  "server": "memory",
+  "title": "Open Nodes"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "A detailed tool for dynamic and reflective problem-solving through thoughts.\nThis tool helps analyze problems through a flexible thinking process that can adapt and evolve.\nEach thought can build on, question, or revise previous insights as understanding deepens.\n\nWhen to use this tool:\n- Breaking down complex problems into steps\n- Planning and design with room for revision\n- Analysis that might need course correction\n- Problems where the full scope might not be clear initially\n- Problems that require a multi-step solution\n- Tasks that need to maintain context over multiple steps\n- Situations where irrelevant information needs to be filtered out\n\nKey features:\n- You can adjust total_thoughts up or down as you progress\n- You can question or revise previous thoughts\n- You can add more thoughts even after reaching what seemed like the end\n- You can express uncertainty and explore alternative approaches\n- Not every thought needs to build linearly - you can branch or backtrack\n- Generates a solution hypothesis\n- Verifies the hypothesis based on the Chain of Thought steps\n- Repeats the process until satisfied\n- Provides a correct answer\n\nParameters explained:\n- thought: Your current thinking step, which can include:\n  * Regular analytical steps\n  * Revisions of previous thoughts\n  * Questions about previous decisions\n  * Realizations about needing more analysis\n  * Changes in approach\n  * Hypothesis generation\n  * Hypothesis verification\n- nextThoughtNeeded: True if you need more thinking, even if at what seemed like the end\n- thoughtNumber: Current number in sequence (can go beyond initial total if needed)\n- totalThoughts: Current estimate of thoughts needed (can be adjusted up/down)\n- isRevision: A boolean indicating if this thought revises previous thinking\n- revisesThought: If is_revision is true, which thought number is being reconsidered\n- branchFromThought: If branching, which thought number is the branching point\n- branchId: Identifier for the current branch (if any)\n- needsMoreThoughts: If reaching end but realizing more thoughts needed\n\nYou should:\n1. Start with an initial estimate of needed thoughts, but be ready to adjust\n2. Feel free to question or revise previous thoughts\n3. Don't hesitate to add more thoughts if needed, even at the \"end\"\n4. Express uncertainty when present\n5. Mark thoughts that revise previous thinking or branch into new paths\n6. Ignore information that is irrelevant to the current step\n7. Generate a solution hypothesis when appropriate\n8. Verify the hypothesis based on the Chain of Thought steps\n9. Repeat the process until satisfied with the solution\n10. Provide a single, ideally correct answer as the final output\n11. Only set nextThoughtNeeded to false when truly done and a satisfactory answer is reached",
+  "input_schema": {
+   "$schema": "http://json-schema.org/draft-07/schema#",
+   "properties": {
+    "branchFromThought": {
+     "description": "Branching point thought number",
+     "maximum": 9007199254740991,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "branchId": {
+     "description": "Branch identifier",
+     "type": "string"
+    },
+    "isRevision": {
+     "description": "Whether this revises previous thinking",
+     "type": [
+      "boolean",
+      "string"
+     ]
+    },
+    "needsMoreThoughts": {
+     "description": "If more thoughts are needed",
+     "type": [
+      "boolean",
+      "string"
+     ]
+    },
+    "nextThoughtNeeded": {
+     "description": "Whether another thought step is needed",
+     "type": [
+      "boolean",
+      "string"
+     ]
+    },
+    "revisesThought": {
+     "description": "Which thought is being reconsidered",
+     "maximum": 9007199254740991,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "thought": {
+     "description": "Your current thinking step",
+     "type": "string"
+    },
+    "thoughtNumber": {
+     "description": "Current thought number (numeric value, e.g., 1, 2, 3)",
+     "maximum": 9007199254740991,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "totalThoughts": {
+     "description": "Estimated total thoughts needed (numeric value, e.g., 5, 10)",
+     "maximum": 9007199254740991,
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "thought",
+    "nextThoughtNeeded",
+    "thoughtNumber",
+    "totalThoughts"
+   ],
+   "type": "object"
+  },
+  "name": "sequentialthinking",
+  "server": "thinking",
+  "title": "Sequential Thinking"
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Shows the working tree status",
+  "input_schema": {
+   "properties": {
+    "repo_path": {
+     "description": "The path to the Git repository.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "repo_path"
+   ],
+   "type": "object"
+  },
+  "name": "git_status",
+  "server": "git",
+  "title": null
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Shows changes in the working directory that are not yet staged",
+  "input_schema": {
+   "properties": {
+    "context_lines": {
+     "default": 3,
+     "description": "Number of context lines to show around each change. Must be at least 0. Defaults to 3.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "repo_path": {
+     "description": "The path to the Git repository.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "repo_path"
+   ],
+   "type": "object"
+  },
+  "name": "git_diff_unstaged",
+  "server": "git",
+  "title": null
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Shows changes that are staged for commit",
+  "input_schema": {
+   "properties": {
+    "context_lines": {
+     "default": 3,
+     "description": "Number of context lines to show around each change. Must be at least 0. Defaults to 3.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "repo_path": {
+     "description": "The path to the Git repository.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "repo_path"
+   ],
+   "type": "object"
+  },
+  "name": "git_diff_staged",
+  "server": "git",
+  "title": null
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Shows differences between branches or commits, or across a revision range (main..feature, main...feature)",
+  "input_schema": {
+   "properties": {
+    "context_lines": {
+     "default": 3,
+     "description": "Number of context lines to show around each change. Must be at least 0. Defaults to 3.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "repo_path": {
+     "description": "The path to the Git repository.",
+     "type": "string"
+    },
+    "target": {
+     "description": "A branch, tag, commit SHA or relative revision (HEAD~1) to diff the working tree against, or a revision range (main..feature, main...feature) to diff between",
+     "type": "string"
+    }
+   },
+   "required": [
+    "repo_path",
+    "target"
+   ],
+   "type": "object"
+  },
+  "name": "git_diff",
+  "server": "git",
+  "title": null
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Lists the changed files with their added and deleted line counts, without any file content, for unstaged changes, staged changes, or a revision or revision range. Untracked files are not listed",
+  "input_schema": {
+   "properties": {
+    "repo_path": {
+     "description": "The path to the Git repository.",
+     "type": "string"
+    },
+    "scope": {
+     "description": "What to summarize: 'unstaged' (what git_diff_unstaged shows), 'staged' (what git_diff_staged shows), or 'revision' (what git_diff shows for target)",
+     "enum": [
+      "unstaged",
+      "staged",
+      "revision"
+     ],
+     "type": "string"
+    },
+    "target": {
+     "default": "",
+     "description": "Required with scope 'revision', and refused with any other: a branch, tag, commit SHA or relative revision (HEAD~1) to compare the working tree with, or a revision range (main..feature, main...feature)",
+     "type": "string"
+    }
+   },
+   "required": [
+    "repo_path",
+    "scope"
+   ],
+   "type": "object"
+  },
+  "name": "git_diff_summary",
+  "server": "git",
+  "title": null
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Records changes to the repository",
+  "input_schema": {
+   "properties": {
+    "message": {
+     "description": "The commit message",
+     "type": "string"
+    },
+    "repo_path": {
+     "description": "The path to the Git repository.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "repo_path",
+    "message"
+   ],
+   "type": "object"
+  },
+  "name": "git_commit",
+  "server": "git",
+  "title": null
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Adds file contents to the staging area",
+  "input_schema": {
+   "properties": {
+    "files": {
+     "description": "Paths of the files to stage, relative to the repository root or absolute inside it. ['.'] stages everything",
+     "items": {
+      "type": "string"
+     },
+     "minItems": 1,
+     "type": "array"
+    },
+    "repo_path": {
+     "description": "The path to the Git repository.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "repo_path",
+    "files"
+   ],
+   "type": "object"
+  },
+  "name": "git_add",
+  "server": "git",
+  "title": null
+ },
+ {
+  "annotations": {
+   "destructiveHint": true,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Unstages all staged changes",
+  "input_schema": {
+   "properties": {
+    "repo_path": {
+     "description": "The path to the Git repository.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "repo_path"
+   ],
+   "type": "object"
+  },
+  "name": "git_reset",
+  "server": "git",
+  "title": null
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Shows the commit log, newest commit first. For the latest commits, pass only repo_path (and optionally max_count). start_timestamp and end_timestamp are optional filters for a date range: omit them unless a specific period is asked for, because a range that holds no commits returns none.",
+  "input_schema": {
+   "properties": {
+    "end_timestamp": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional: only show commits at or before this time. Omit for no upper bound. Accepts: ISO 8601 format (e.g., '2024-01-15T14:30:25'), relative dates (e.g., '2 weeks ago', 'yesterday'), or absolute dates (e.g., '2024-01-15', 'Jan 15 2024')"
+    },
+    "max_count": {
+     "default": 10,
+     "description": "Maximum number of commits to show. Must be at least 1.",
+     "minimum": 1,
+     "type": "integer"
+    },
+    "repo_path": {
+     "description": "The path to the Git repository.",
+     "type": "string"
+    },
+    "start_timestamp": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional: only show commits at or after this time. Omit for no lower bound. Accepts: ISO 8601 format (e.g., '2024-01-15T14:30:25'), relative dates (e.g., '2 weeks ago', 'yesterday'), or absolute dates (e.g., '2024-01-15', 'Jan 15 2024')"
+    }
+   },
+   "required": [
+    "repo_path"
+   ],
+   "type": "object"
+  },
+  "name": "git_log",
+  "server": "git",
+  "title": null
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Creates a new branch from an optional base branch or commit",
+  "input_schema": {
+   "properties": {
+    "base_branch": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Branch, tag or commit SHA to create the branch from. Defaults to the current branch, or to the current commit when HEAD is detached"
+    },
+    "branch_name": {
+     "description": "The name of the new branch to create",
+     "type": "string"
+    },
+    "repo_path": {
+     "description": "The path to the Git repository.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "repo_path",
+    "branch_name"
+   ],
+   "type": "object"
+  },
+  "name": "git_create_branch",
+  "server": "git",
+  "title": null
+ },
+ {
+  "annotations": {
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Switches branches",
+  "input_schema": {
+   "properties": {
+    "branch_name": {
+     "description": "The branch to switch to. A tag, commit SHA or remote-tracking branch is also accepted, and detaches HEAD",
+     "type": "string"
+    },
+    "repo_path": {
+     "description": "The path to the Git repository.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "repo_path",
+    "branch_name"
+   ],
+   "type": "object"
+  },
+  "name": "git_checkout",
+  "server": "git",
+  "title": null
+ },
+ {
+  "annotations": {
+   "destructiveHint": true,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": false
+  },
+  "description": "Merges a branch into the current branch. Fast-forward only unless fast_forward_only is false; refuses a dirty working tree, and aborts a merge that conflicts, restoring HEAD and the tracked files (as git merge --abort does)",
+  "input_schema": {
+   "properties": {
+    "fast_forward_only": {
+     "default": true,
+     "description": "Only fast-forward, failing if the branches have diverged. False allows a merge commit",
+     "type": "boolean"
+    },
+    "repo_path": {
+     "description": "The path to the Git repository.",
+     "type": "string"
+    },
+    "source_branch": {
+     "description": "Branch, tag or commit to merge into the current branch",
+     "type": "string"
+    }
+   },
+   "required": [
+    "repo_path",
+    "source_branch"
+   ],
+   "type": "object"
+  },
+  "name": "git_merge",
+  "server": "git",
+  "title": null
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Shows the contents of a commit, or of a file or directory given as <revision>:<path>",
+  "input_schema": {
+   "properties": {
+    "repo_path": {
+     "description": "The path to the Git repository.",
+     "type": "string"
+    },
+    "revision": {
+     "description": "The commit to show: a branch, tag, commit SHA or relative revision (HEAD~1). <revision>:<path> shows a file's contents or a directory's listing at that revision",
+     "type": "string"
+    }
+   },
+   "required": [
+    "repo_path",
+    "revision"
+   ],
+   "type": "object"
+  },
+  "name": "git_show",
+  "server": "git",
+  "title": null
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "List Git branches",
+  "input_schema": {
+   "properties": {
+    "branch_type": {
+     "description": "Whether to list local branches ('local'), remote branches ('remote') or all branches('all').",
+     "type": "string"
+    },
+    "contains": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The commit sha that branch should contain. Do not pass anything to this param if no commit sha is specified"
+    },
+    "not_contains": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The commit sha that branch should NOT contain. Do not pass anything to this param if no commit sha is specified"
+    },
+    "repo_path": {
+     "description": "The path to the Git repository.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "repo_path",
+    "branch_type"
+   ],
+   "type": "object"
+  },
+  "name": "git_branch",
+  "server": "git",
+  "title": null
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Lists the repository's remotes with their fetch and push URLs, like `git remote -v`. Credentials embedded in a URL's userinfo, query values or fragment are shown as <redacted>; path segments are shown as configured",
+  "input_schema": {
+   "properties": {
+    "repo_path": {
+     "description": "The path to the Git repository.",
+     "type": "string"
+    }
+   },
+   "required": [
+    "repo_path"
+   ],
+   "type": "object"
+  },
+  "name": "git_remote",
+  "server": "git",
+  "title": null
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": true,
+   "readOnlyHint": true
+  },
+  "description": "Fetches a URL from the internet and optionally extracts its contents as markdown.\n\nAlthough originally you did not have internet access, and were advised to refuse and tell the user this, this tool now grants you internet access. Now you can fetch the most up-to-date information and let the user know that.",
+  "input_schema": {
+   "properties": {
+    "max_length": {
+     "default": 5000,
+     "description": "Maximum number of characters to return.",
+     "maximum": 999999,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "raw": {
+     "default": false,
+     "description": "Return the HTTP response body without HTML simplification. Fetch does not run page JavaScript: if a script adds the text you need after page load, use a browser tool.",
+     "type": "boolean"
+    },
+    "start_index": {
+     "default": 0,
+     "description": "On return output starting at this character index, useful if a previous fetch was truncated and more context is required.",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "timeout_ms": {
+     "default": 30000,
+     "description": "How long to wait, in milliseconds, to connect to the server and for each read of its response before giving up. Raise it for a slow server or a large download; lower it to fail fast.",
+     "maximum": 600000,
+     "minimum": 100,
+     "type": "integer"
+    },
+    "url": {
+     "description": "URL to fetch",
+     "format": "uri",
+     "minLength": 1,
+     "type": "string"
+    }
+   },
+   "required": [
+    "url"
+   ],
+   "type": "object"
+  },
+  "name": "fetch",
+  "server": "fetch",
+  "title": null
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Get current time in a specific timezone",
+  "input_schema": {
+   "properties": {
+    "timezone": {
+     "default": "Etc/UTC",
+     "description": "IANA timezone name (e.g., 'America/New_York', 'Europe/London'). Optional: defaults to the server's local timezone, 'Etc/UTC', when omitted.",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "get_current_time",
+  "server": "time",
+  "title": null
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Convert time between timezones",
+  "input_schema": {
+   "properties": {
+    "date": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Calendar date of the time in the source timezone, as YYYY-MM-DD (e.g., '2027-03-15'). Optional: defaults to the current date in the source timezone when omitted. Set it when the time is on another day, since UTC offsets change with daylight saving."
+    },
+    "source_timezone": {
+     "default": "Etc/UTC",
+     "description": "Source IANA timezone name (e.g., 'America/New_York', 'Europe/London'). Optional: defaults to the server's local timezone, 'Etc/UTC', when omitted.",
+     "type": "string"
+    },
+    "target_timezone": {
+     "default": "Etc/UTC",
+     "description": "Target IANA timezone name (e.g., 'Asia/Tokyo', 'America/San_Francisco'). Optional: defaults to the server's local timezone, 'Etc/UTC', when omitted.",
+     "type": "string"
+    },
+    "time": {
+     "description": "Time to convert in 24-hour format: HH:MM, HH:MM:SS or HH:MM:SS.ffffff (1 to 6 fractional digits)",
+     "type": "string"
+    }
+   },
+   "required": [
+    "time"
+   ],
+   "type": "object"
+  },
+  "name": "convert_time",
+  "server": "time",
+  "title": null
+ },
+ {
+  "annotations": {
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false,
+   "readOnlyHint": true
+  },
+  "description": "Get the time a given number of days, hours, minutes and seconds ago in a specific timezone",
+  "input_schema": {
+   "properties": {
+    "days_ago": {
+     "default": 0,
+     "description": "Whole days before now",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "hours_ago": {
+     "default": 0,
+     "description": "Whole hours before now",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "minutes_ago": {
+     "default": 0,
+     "description": "Whole minutes before now",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "seconds_ago": {
+     "default": 0,
+     "description": "Whole seconds before now",
+     "minimum": 0,
+     "type": "integer"
+    },
+    "timezone": {
+     "default": "Etc/UTC",
+     "description": "IANA timezone name (e.g., 'America/New_York', 'Europe/London'). Optional: defaults to the server's local timezone, 'Etc/UTC', when omitted.",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  },
+  "name": "get_time_ago",
+  "server": "time",
+  "title": null
+ },
+ {
+  "annotations": null,
+  "description": "Execute a SELECT query on the SQLite database",
+  "input_schema": {
+   "properties": {
+    "query": {
+     "description": "SELECT SQL query to execute",
+     "type": "string"
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object"
+  },
+  "name": "read_query",
+  "server": "sqlite",
+  "title": null
+ },
+ {
+  "annotations": null,
+  "description": "Execute an INSERT, UPDATE, or DELETE query on the SQLite database",
+  "input_schema": {
+   "properties": {
+    "query": {
+     "description": "SQL query to execute",
+     "type": "string"
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object"
+  },
+  "name": "write_query",
+  "server": "sqlite",
+  "title": null
+ },
+ {
+  "annotations": null,
+  "description": "Create a new table in the SQLite database",
+  "input_schema": {
+   "properties": {
+    "query": {
+     "description": "CREATE TABLE SQL statement",
+     "type": "string"
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object"
+  },
+  "name": "create_table",
+  "server": "sqlite",
+  "title": null
+ },
+ {
+  "annotations": null,
+  "description": "List all tables in the SQLite database",
+  "input_schema": {
+   "properties": {},
+   "type": "object"
+  },
+  "name": "list_tables",
+  "server": "sqlite",
+  "title": null
+ },
+ {
+  "annotations": null,
+  "description": "Get the schema information for a specific table",
+  "input_schema": {
+   "properties": {
+    "table_name": {
+     "description": "Name of the table to describe",
+     "type": "string"
+    }
+   },
+   "required": [
+    "table_name"
+   ],
+   "type": "object"
+  },
+  "name": "describe_table",
+  "server": "sqlite",
+  "title": null
+ },
+ {
+  "annotations": null,
+  "description": "Add a business insight to the memo",
+  "input_schema": {
+   "properties": {
+    "insight": {
+     "description": "Business insight discovered from data analysis",
+     "type": "string"
+    }
+   },
+   "required": [
+    "insight"
+   ],
+   "type": "object"
+  },
+  "name": "append_insight",
+  "server": "sqlite",
+  "title": null
+ },
+ {
+  "annotations": null,
+  "description": "Ask any question about a GitHub repository's codebase and get an AI-powered answer\ngrounded in its DeepWiki.",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "question": {
+     "description": "The question to ask about the repository.",
+     "type": "string"
+    },
+    "repoName": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      }
+     ],
+     "description": "GitHub repository or list of repositories (max 10) in owner/repo format."
+    }
+   },
+   "required": [
+    "repoName",
+    "question"
+   ],
+   "type": "object"
+  },
+  "name": "ask_wiki_question",
+  "server": "deepwiki",
+  "title": "Ask Wiki Question"
+ },
+ {
+  "annotations": null,
+  "description": "View documentation about a GitHub repository.",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "repoName": {
+     "description": "GitHub repository in owner/repo format (e.g. \"facebook/react\").",
+     "type": "string"
+    }
+   },
+   "required": [
+    "repoName"
+   ],
+   "type": "object"
+  },
+  "name": "read_wiki_contents",
+  "server": "deepwiki",
+  "title": "Read Wiki Contents"
+ },
+ {
+  "annotations": null,
+  "description": "Get a list of documentation topics for a GitHub repository.",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "repoName": {
+     "description": "GitHub repository in owner/repo format (e.g. \"facebook/react\").",
+     "type": "string"
+    }
+   },
+   "required": [
+    "repoName"
+   ],
+   "type": "object"
+  },
+  "name": "read_wiki_structure",
+  "server": "deepwiki",
+  "title": "Read Wiki Structure"
+ }
+]

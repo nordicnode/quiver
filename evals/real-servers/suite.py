@@ -4,7 +4,13 @@ Usage: QUIVER_TEST_DIR=/path/to/scratch python suite.py [quiver.yaml] [--e2e]
 A task is complete if every needed tool group has a representative in the k=8 loadout.
 Baseline 2026-12-29 (commit 5b8873b): keyword 7/12, hybrid 9/12.
 """
-import anyio, json, os, sys, time
+import json
+import os
+import sys
+import time
+
+import anyio
+
 from quiver.config import load_config
 from quiver.gateway import Gateway
 
@@ -82,4 +88,5 @@ async def main():
                 print(f"{name}: {time.time()-t:.1f}s {txt}")
             except Exception as e:
                 print(f"{name}: FAIL {type(e).__name__} {e} ({time.time()-t:.1f}s)")
-anyio.run(main)
+if __name__ == "__main__":
+    anyio.run(main)

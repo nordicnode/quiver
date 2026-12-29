@@ -203,6 +203,20 @@ def names_something(text: str, known: set[str] | frozenset[str] = frozenset()) -
     return False
 
 
+_PRODUCERS_CACHE: OrderedDict[tuple[int, str], list[ToolRecord]] = OrderedDict()
+
+
+def _server_producers(catalog: Catalog, server: str) -> list[ToolRecord]:
+    """The server's reader tools, in catalog order (cached per catalog version)."""
+    key = (catalog.version, server)
+    hit = _PRODUCERS_CACHE.get(key)
+    if hit is None:
+        hit = _PRODUCERS_CACHE[key] = [r for r in catalog if r.server == server and _is_producer(r)]
+        while len(_PRODUCERS_CACHE) > 256:
+            _PRODUCERS_CACHE.popitem(last=False)
+    return hit
+
+
 def producers_for(rec: ToolRecord, param: str, catalog: Catalog, text: str = "",
                   observed: list[str] | None = None) -> list[ToolRecord]:
     """Tools likely to output ``param`` for ``rec``.
@@ -226,7 +240,7 @@ def producers_for(rec: ToolRecord, param: str, catalog: Catalog, text: str = "",
     described = set(tokenize(str(prop.get("description") or ""))) - ID_WORDS - set(tokenize(rec.server))
     described -= {t for t in described if t.isdigit()}
     noun |= described
-    candidates = [r for r in catalog if r.server == rec.server and r.qualified != rec.qualified and _is_producer(r)]
+    candidates = [r for r in _server_producers(catalog, rec.server) if r.qualified != rec.qualified]
     scored = []
     for r in candidates:
         # A reader that needs the very ID we want cannot produce it.
