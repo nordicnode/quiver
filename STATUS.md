@@ -2,6 +2,36 @@
 
 Living report, updated as work lands. Newest first.
 
+## 2026-12-29: dense-default (HANDOFF item 4)
+
+**Done**
+- **One dense resolver** (`quiver.retrieval.dense.resolve_backend` / `resolve_embedder`):
+  `settings.dense.backend` defaults to `none` (keyword-only); explicit `fastembed` (needs the
+  `dense` extra), `auto` (hybrid if fastembed is installed, else keyword), or
+  `QUIVER_DENSE_BACKEND` selects the backend (proxy `--dense` wins; env overrides config).
+  A backend or model that cannot load warns once and falls back to keyword search instead of
+  crashing. Gateway, proxy and `quiver eval` all use it. Making `auto` the default waits for a
+  pre-registered hybrid evaluation on the desktop.
+- **Proxy and eval defaults kept:** the proxy still chooses its embedding model by default
+  (hybrid with the dense extra, one warning + keyword without; `--dense ''`/`none` forces
+  keyword). `quiver eval` stays keyword-only unless `--dense`, `settings.dense.backend` or
+  `QUIVER_DENSE_BACKEND` selects fastembed/auto; `--dense` uses the persistent `DenseIndex`
+  vector cache under the data directory (`vectors.json`, model cache under `models/`) like the
+  gateway instead of re-embedding every run.
+- **Vector cache identity fix:** `DenseIndex` keys each cached vector (tool text and example
+  text) by model + sha256 of the exact embedded text, not the tool fingerprint + expansion
+  count, so sharing `vectors.json` between gateway and eval cannot reuse vectors for different
+  example requests. Regression test covers two expansions on the same tool fingerprint.
+- **Docs and tests:** README quick start, `quiver init` sample, CONFIGURATION and HOW-IT-WORKS
+  explain hybrid requires the dense extra plus backend fastembed/auto (or env); tests/conftest
+  sets QUIVER_DENSE_BACKEND=none; resolver tests use fakes/monkeypatch. Demo eval output
+  (`quiver eval -k 8`, with and without `--no-examples`) identical to main in keyword mode.
+  285 tests pass, ruff clean.
+
+**Limits**
+- Proxy still caches vectors in memory (`CachingEmbedder`) and uses fastembed's default model
+  cache; only gateway and `quiver eval` share `<data_dir>/vectors.json` and `models/`.
+
 ## 2026-12-29: one-shot commands don't supervise
 
 **Done**

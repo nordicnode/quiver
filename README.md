@@ -40,9 +40,16 @@ Details: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 Python 3.12 or newer. Not on PyPI yet, so install from GitHub:
 
 ```bash
+pip install "quiver-mcp @ git+https://github.com/nordicnode/quiver"
+# optional: hybrid search (keyword + a small local embedding model, CPU only)
 pip install "quiver-mcp[dense] @ git+https://github.com/nordicnode/quiver"
 quiver search --demo "restart the web container and tell Slack"   # try it, no setup
 ```
+
+Search is keyword-only by default. With the `dense` extra installed, set
+`settings.dense.backend: fastembed` (or `auto`, or `QUIVER_DENSE_BACKEND=fastembed|auto`) for
+hybrid search; if the configured model cannot load, Quiver warns once and falls back to
+keyword search.
 
 ### Option A: MCP gateway (Claude Desktop, Cursor, other MCP apps)
 

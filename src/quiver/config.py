@@ -14,7 +14,7 @@ settings:
   expose: loadout        # loadout | meta | all
   max_tools: 8
   pinned: [github__get_me]
-  dense: { backend: fastembed, model: snowflake/snowflake-arctic-embed-m }   # or backend: none
+  dense: { backend: fastembed, model: snowflake/snowflake-arctic-embed-m }  # none (default) | fastembed | auto
   result_budget_chars: 12000
   memo_ttl_s: 60         # repeat read-only calls within 60 s answered from memory (0: off)
   allow_flagged: [util__fmt@3f2a9c01]   # tools to allow despite a HIGH safety finding; pin a
@@ -180,7 +180,8 @@ class Settings:
     expose: str = "loadout"
     max_tools: int = 8
     pinned: list[str] = field(default_factory=list)
-    dense_backend: str = "none"
+    dense_backend: str = "none"  # none (keyword, default) | fastembed | auto (fastembed if installed)
+    dense_backend_explicit: bool = False  # set by load_config when settings.dense.backend was given
     dense_model: str | None = None
     result_budget_chars: int = 12_000
     policies: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -275,6 +276,7 @@ def load_config(path: str | Path | None) -> Config:
         max_tools=_num(s, "max_tools", "settings", 8, int),
         pinned=_strs(s, "pinned", "settings"),
         dense_backend=_str(dense, "backend", "settings.dense", "none"),
+        dense_backend_explicit="backend" in dense,
         dense_model=_str(dense, "model", "settings.dense"),
         result_budget_chars=_num(s, "result_budget_chars", "settings", 12_000, int),
         policies=_map(s, "policies", "settings"),

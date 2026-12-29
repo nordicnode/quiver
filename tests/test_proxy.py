@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import json
 import time
 
 from quiver.demo import demo_records
@@ -233,6 +234,7 @@ class CountingEmbedder:
 
     def __init__(self):
         self.docs = 0
+        self.queries = 0
 
     def _vec(self, text):
         h = hashlib.sha256(text.encode()).digest()
@@ -243,6 +245,7 @@ class CountingEmbedder:
         return [self._vec(t) for t in texts]
 
     def embed_query(self, text):
+        self.queries += 1
         return self._vec("q" + text)
 
 
@@ -258,6 +261,39 @@ def test_vectors_are_reused_across_tool_lists():
     assert inner.docs == len(tools) + 1
     index.search(list(reversed(tools)), "add a note", 5)  # reordered: a new index, no new vectors
     assert inner.docs == len(tools) + 1
+
+
+def test_vector_cache_keys_on_embedded_text_not_tool_fingerprint(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    from quiver.catalog import ToolRecord
+
+    np = types.ModuleType("numpy")
+    np.asarray = lambda values, dtype=None: list(values)
+    monkeypatch.setitem(sys.modules, "numpy", np)  # exercise multi-vector example caching without numpy
+    path = tmp_path / "vectors.json"
+    a = ToolRecord(server="slack", name="post_message", description="Post a message.", input_schema={},
+                   expansions=["announce it in the team channel"])
+    b = ToolRecord(server="slack", name="post_message", description="Post a message.", input_schema={},
+                   expansions=["send a note to the channel"])
+    assert a.fingerprint() == b.fingerprint()
+
+    first = CountingEmbedder()
+    DenseIndex(first, path, multi=True).build([a])
+    assert first.docs == 1 and first.queries == 1
+    second = CountingEmbedder()
+    DenseIndex(second, path, multi=True).build([b])
+    # Same tool fingerprint, different embedded text: b must not reuse a's document vector.
+    assert second.docs == 1 and second.queries == 1
+    cache = json.loads(path.read_text())
+    assert len(cache) == 4
+    assert len({tuple(v) for v in cache.values()}) == 4
+
+    # Both tools' document and example vectors coexist and are reused.
+    third = CountingEmbedder()
+    DenseIndex(third, path, multi=True).build([a, b])
+    assert third.docs == 0 and third.queries == 0
 
 
 # ---------------------------------------------------------------- words before a hidden search (#29)

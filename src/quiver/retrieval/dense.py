@@ -1,16 +1,20 @@
 """Optional dense retrieval.
 
 Backends are pluggable. ``fastembed`` runs small ONNX embedding models on CPU with no
-GPU and no torch. ``none`` disables the dense path (BM25 only). Vectors are cached on
-disk by tool fingerprint, so restarts don't re-embed an unchanged catalog.
+GPU and no torch. ``none`` disables the dense path (BM25 only). ``auto`` uses fastembed
+when it is installed and keyword search otherwise. Vectors are cached on disk by model
+and embedded text, so restarts don't re-embed an unchanged catalog.
 """
 
 from __future__ import annotations
 
+import hashlib
+import importlib.util
 import json
 import logging
 import math
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol
 
@@ -120,6 +124,19 @@ def _norm(v: list[float]) -> list[float]:
     return [x / n for x in v]
 
 
+def _cache_key(model: str, text: str) -> str:
+    """Key a cached vector by the model and the exact text that was embedded.
+
+    A tool fingerprint leaves out example requests, so it cannot identify the vector: two
+    catalogs with different expansions for the same tool must not reuse each other's vectors.
+    """
+    return f"{model}:{hashlib.sha256(text.encode()).hexdigest()}"
+
+
+def _example_cache_key(model: str, text: str) -> str:
+    return f"ex:{_cache_key(model, text)}"
+
+
 class DenseIndex:
     def __init__(self, embedder: Embedder, cache_path: Path | None = None, multi: bool = False,
                  multi_weight: float = 0.5) -> None:
@@ -148,15 +165,17 @@ class DenseIndex:
     def build(self, records: list[ToolRecord]) -> None:
         cache = self._load_cache()
         model = getattr(self.embedder, "name", "custom")
-        todo = [r for r in records if f"{model}:{r.fingerprint()}:{len(r.expansions)}" not in cache]
+        texts = [doc_text(r) for r in records]
+        keys = [_cache_key(model, t) for t in texts]
+        todo = [(t, k) for t, k in zip(texts, keys, strict=True) if k not in cache]
         if todo:
-            vecs = self.embedder.embed_documents([doc_text(r) for r in todo])
-            for r, v in zip(todo, vecs, strict=True):
-                cache[f"{model}:{r.fingerprint()}:{len(r.expansions)}"] = _norm(v)
+            vecs = self.embedder.embed_documents([t for t, _ in todo])
+            for (_text, key), v in zip(todo, vecs, strict=True):
+                cache[key] = _norm(v)
             if self.cache_path:
                 _save_vectors(self.cache_path, cache)
         self._keys = [r.qualified for r in records]
-        self._vecs = [cache[f"{model}:{r.fingerprint()}:{len(r.expansions)}"] for r in records]
+        self._vecs = [cache[key] for key in keys]
         try:
             import numpy as np
 
@@ -166,23 +185,23 @@ class DenseIndex:
         if self.multi and self._matrix is not None:
             import numpy as np
 
-            texts, owners = [], []
+            ex_texts, owners = [], []
             for i, r in enumerate(records):
                 for ex in r.expansions:
-                    texts.append(ex)
+                    ex_texts.append(ex)
                     owners.append(i)
-            ex_cache = {k: v for k, v in cache.items() if k.startswith("ex:")}
-            todo = [t for t in dict.fromkeys(texts) if f"ex:{model}:{t}" not in ex_cache]
+            ex_keys = [_example_cache_key(model, t) for t in ex_texts]
+            todo = list(dict.fromkeys((t, k) for t, k in zip(ex_texts, ex_keys, strict=True) if k not in cache))
             if todo:
                 many = getattr(self.embedder, "embed_queries", None)
                 # Example requests are queries, so they get the query side of the model.
-                vecs = many(todo) if many else [self.embedder.embed_query(t) for t in todo]
-                for t, v in zip(todo, vecs, strict=True):
-                    cache[f"ex:{model}:{t}"] = _norm(v)
+                vecs = many([t for t, _ in todo]) if many else [self.embedder.embed_query(t) for t, _ in todo]
+                for (_text, key), v in zip(todo, vecs, strict=True):
+                    cache[key] = _norm(v)
                 if self.cache_path:
                     _save_vectors(self.cache_path, cache)
-            if texts:
-                self._ex_matrix = np.asarray([cache[f"ex:{model}:{t}"] for t in texts], dtype="float32")
+            if ex_texts:
+                self._ex_matrix = np.asarray([cache[key] for key in ex_keys], dtype="float32")
                 self._ex_owner = np.asarray(owners)
 
     def prime(self, queries: list[str]) -> None:
@@ -223,13 +242,74 @@ class DenseIndex:
         return scored[:limit]
 
 
-def make_embedder(backend: str, model: str | None, cache_dir: str | None) -> Embedder | None:
-    if backend in ("none", "", None):
+AUTO_BACKEND = "auto"
+_WARNED: set[str] = set()
+
+
+def _warn_once(key: str, message: str) -> None:
+    if key in _WARNED:
+        return
+    _WARNED.add(key)
+    log.warning(message)
+
+
+def fastembed_available() -> bool:
+    """True when the optional ``dense`` extra (fastembed) is installed."""
+    try:
+        return importlib.util.find_spec("fastembed") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def resolve_backend(
+    configured: str | None = None,
+    *,
+    forced: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Which dense backend to use: ``fastembed`` or ``none``.
+
+    An explicit CLI choice (``forced``) wins, then $QUIVER_DENSE_BACKEND, then ``configured``
+    (``settings.dense.backend``). ``auto`` uses fastembed when it is installed and keyword
+    search otherwise.
+    """
+    env = os.environ if env is None else env
+    value = forced or env.get("QUIVER_DENSE_BACKEND") or configured
+    backend = (value or "").strip().lower()
+    if not backend or backend == AUTO_BACKEND:
+        return "fastembed" if fastembed_available() else "none"
+    return backend
+
+
+def resolve_embedder(
+    configured: str | None = None,
+    model: str | None = None,
+    cache_dir: str | None = None,
+    *,
+    forced: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> Embedder | None:
+    """The embedder for the resolved dense backend, or None for keyword-only search.
+
+    A forced/configured backend or model that cannot load (missing extra, unknown backend,
+    bad model name, failed download) warns once and falls back to keyword search, never raises.
+    """
+    backend = resolve_backend(configured, forced=forced, env=env)
+    if backend in ("none", ""):
         return None
-    if backend == "fastembed":
-        try:
-            return FastEmbedder(model or default_model(), cache_dir=cache_dir)
-        except ImportError:
-            log.warning("fastembed is not installed (pip install 'quiver-mcp[dense]'); using BM25 only")
-            return None
-    raise ValueError(f"unknown dense backend {backend!r}")
+    if backend != "fastembed":
+        _warn_once(f"backend:{backend}", f"unknown dense backend {backend!r}; using BM25 only")
+        return None
+    chosen = model or default_model()
+    try:
+        return FastEmbedder(chosen, cache_dir=cache_dir)
+    except ImportError:
+        _warn_once(
+            "fastembed-missing",
+            "fastembed is not installed (pip install 'quiver-mcp[dense]'); using BM25 only",
+        )
+        return None
+    except Exception as e:
+        detail = " ".join(str(e).split()) or type(e).__name__
+        _warn_once(f"model:{chosen}", f"could not load dense model {chosen!r}: {detail}; using BM25 only")
+        return None
