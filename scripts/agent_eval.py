@@ -75,7 +75,9 @@ def step_done(need: str, called: list[str]) -> bool:
 
 
 def chat(messages, tools, retries: int = 4):
-    body = {"model": MODEL, "messages": messages, "tools": tools, "temperature": 0}
+    # A cap on output: a model that degenerates into endless text (seen: 109k tokens in one
+    # reply) must fail fast, not stall the run and burn the quota.
+    body = {"model": MODEL, "messages": messages, "tools": tools, "temperature": 0, "max_tokens": 4096}
     data = json.dumps(body).encode()
     headers = {"content-type": "application/json", "user-agent": "quiver-eval/0.3"}
     if KEY:
