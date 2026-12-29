@@ -17,6 +17,7 @@ from quiver.catalog import Catalog, ToolRecord
 from quiver.config import Config
 from quiver.loopguard import LoopGuard
 from quiver.planner import Pick, Planner
+from quiver.prior import FALLBACK_REASON
 from quiver.reducer import ReducePolicy, Reducer, ResultStore
 from quiver.retrieval.dense import DenseIndex, make_embedder
 from quiver.retrieval.hybrid import HybridRetriever
@@ -254,6 +255,11 @@ class Gateway:
             )
         elif not tools:
             out["note"] = "Nothing matched. Try describing the outcome you want in plain words, or call quiver_catalog."
+        if tools and all(any(r.startswith(FALLBACK_REASON) for r in p.reasons) for p in picks):
+            out["fallback"] = True
+            out["note"] = ("No tool uses the words of this request, so these are a best guess: the closest by "
+                           "spelling and your most used tools, one per server. If none fits, search again "
+                           "with other words or call quiver_catalog.")
         return out
 
     def cap_per_server(self, task: str, picks: list[Pick], k: int) -> list[Pick]:

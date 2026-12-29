@@ -116,6 +116,9 @@ class Planner:
         self.use_lane = os.environ.get("QUIVER_USAGE_LANE", "1") not in ("0", "", "off", "false")
         self.lane: UsageLane | None = None
         self._lane_state: tuple | None = None
+        # Evidence-absence fallback (quiver.prior), QUIVER_FALLBACK=0 turns it off.
+        self.use_fallback = os.environ.get("QUIVER_FALLBACK", "1") not in ("0", "", "off", "false")
+        self._prior = None
 
     def actions(self) -> set[str]:
         """Words that ask for something, learned from the catalog: the first word of every
@@ -212,9 +215,24 @@ class Planner:
     def plan(self, task: str, max_tools: int = 8, exclude: set[str] | None = None) -> list[Pick]:
         lane = self._active_lane()
         picks = self._plan_main(task, max_tools, exclude, learned=lane is None)
-        if lane is None:
-            return picks
-        return self._fuse_lane(lane, task, picks, max_tools, exclude or set())
+        if lane is not None:
+            picks = self._fuse_lane(lane, task, picks, max_tools, exclude or set())
+        if not picks and self.use_fallback and len(self.catalog):
+            picks = self._fallback(task, max_tools, exclude or set())
+        return picks
+
+    # ---------- no evidence: the prior channel ----------
+    def _fallback(self, task: str, max_tools: int, exclude: set[str]) -> list[Pick]:
+        """Retrieval found nothing: no word of the request is used by any tool (and no dense or
+        sparse path matched). Calibrated on the dev sets (evals/PREREG-real-server-fixes.md §1):
+        whenever any word matched, the main ranking beat the prior, so the prior is used exactly
+        when there is no evidence at all, and the reasons say so."""
+        from quiver.prior import PriorChannel
+
+        if self._prior is None or self._prior.version != self.catalog.version:
+            self._prior = PriorChannel(self.catalog)
+        counts = self.usage.call_counts() if self.usage else {}
+        return [Pick(t, s, [why]) for t, s, why in self._prior.rank(task, max_tools, counts, exclude)]
 
     # ---------- the usage lane ----------
     def _active_lane(self) -> UsageLane | None:

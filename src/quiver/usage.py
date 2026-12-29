@@ -246,6 +246,16 @@ class UsageStore:
         keep.sort(key=lambda x: (-len(x[0]) * x[1], x[0]))
         return keep
 
+    def call_counts(self, limit: int = 200) -> dict[str, int]:
+        """Successful calls per tool, this project first (all projects when it has none)."""
+        rows = self._db.execute(
+            "SELECT tool, COUNT(*) FROM calls WHERE ok=1 AND project=? GROUP BY tool ORDER BY 2 DESC LIMIT ?",
+            (self.project, limit),
+        ).fetchall() or self._db.execute(
+            "SELECT tool, COUNT(*) FROM calls WHERE ok=1 GROUP BY tool ORDER BY 2 DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return {t: n for t, n in rows}
+
     def favourites(self, limit: int = 5, min_calls: int = 3) -> list[str]:
         """This project's most-used tools (for warm-starting a session's loadout)."""
         rows = self._db.execute(
