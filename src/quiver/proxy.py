@@ -40,6 +40,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import ipaddress
 import json
 import logging
 import os
@@ -1184,7 +1185,91 @@ def _error_response(e: UpstreamError, shape: str):
     return JSONResponse({"error": {"type": e.kind, "message": str(e)}}, status_code=status, headers=headers)
 
 
-def build_app(proxy: LoadoutProxy):
+LOOPBACK_NAMES = ("localhost",)
+
+
+def _host_name(host: str) -> str:
+    """The name part of a Host header or URL authority: no port, no IPv6 brackets, lower case."""
+    host = host.strip().lower()
+    if host.startswith("["):
+        return host[1:host.find("]")] if "]" in host else host[1:]
+    if host.count(":") == 1:
+        host = host.split(":", 1)[0]
+    return host.rstrip(".")
+
+
+def _is_ip(name: str) -> bool:
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return True
+
+
+@dataclass
+class RequestGuard:
+    """Keeps web pages from driving the proxy through the user's browser.
+
+    The proxy listens on the user's machine and may hold their API key
+    (``QUIVER_UPSTREAM_KEY``), so a page the user visits must not be able to send it requests:
+
+    * **Cross-site requests.** A browser marks every request with ``Sec-Fetch-Site`` and,
+      for a POST, ``Origin``. A request that is not ``same-origin``/``none`` by
+      ``Sec-Fetch-Site``, or carries an ``Origin`` not in ``allowed_origins``, is refused.
+      Agent apps, SDKs and curl send neither header.
+    * **Requests without a CORS preflight.** A model request must be
+      ``Content-Type: application/json``. A page can send ``text/plain`` or a form
+      cross-site without asking first; ``application/json`` makes the browser ask (a
+      preflight the proxy never grants).
+    * **DNS rebinding.** A page on a name that resolves to 127.0.0.1 is same-origin with the
+      proxy as far as the browser knows. The ``Host`` header still names the page's domain,
+      so a ``Host`` that is a domain name is refused unless it is ``localhost`` or in
+      ``allowed_hosts``. IP addresses are accepted: rebinding needs a domain.
+    """
+
+    allowed_origins: frozenset[str] = frozenset()  # e.g. "https://my-tool.example", exactly as sent
+    allowed_hosts: frozenset[str] = frozenset()  # extra DNS names the proxy is reached by
+
+    def __post_init__(self) -> None:
+        self.allowed_origins = frozenset(o.rstrip("/").lower() for o in self.allowed_origins)
+        self.allowed_hosts = frozenset(_host_name(h) for h in self.allowed_hosts)
+
+    def refusal(self, method: str, headers: dict[str, str]) -> tuple[int, str] | None:
+        """(HTTP status, reason) when the request must be refused, else None. ``headers``:
+        lower-case names."""
+        host = headers.get("host")
+        if host is not None:
+            name = _host_name(host)
+            if not (_is_ip(name) or name in LOOPBACK_NAMES or name in self.allowed_hosts):
+                return 403, (f"Host {host!r} is not allowed. Quiver's proxy answers to localhost and IP "
+                             f"addresses; start it with --allow-host {name} to reach it by that name.")
+        origin = headers.get("origin")
+        if origin is not None and origin.rstrip("/").lower() not in self.allowed_origins:
+            return 403, (f"Requests from web pages (Origin {origin!r}) are refused. If this page is yours, "
+                         f"start the proxy with --allow-origin {origin}.")
+        site = headers.get("sec-fetch-site")
+        if site is not None and site not in ("same-origin", "none") and origin is None:
+            return 403, f"Cross-site browser requests (Sec-Fetch-Site: {site}) are refused."
+        if method == "POST":
+            ctype = headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            if ctype != "application/json":
+                return 415, f"Content-Type must be application/json, not {ctype or 'missing'!r}."
+        return None
+
+
+def _client_error(status: int, message: str, shape: str):
+    from starlette.responses import JSONResponse
+
+    if shape == "anthropic":
+        etype = "permission_error" if status == 403 else "invalid_request_error"
+        return JSONResponse({"type": "error", "error": {"type": etype, "message": message}}, status_code=status)
+    return JSONResponse({"error": {"type": "invalid_request_error", "code": {403: "forbidden"}.get(status),
+                                   "message": message}}, status_code=status)
+
+
+def build_app(proxy: LoadoutProxy, guard: RequestGuard | None = None):
+    """The proxy's HTTP app. ``guard`` decides which requests are refused before they reach
+    the proxy (default: :class:`RequestGuard` with no extra origins or hosts)."""
     from starlette.applications import Starlette
     from starlette.requests import Request
     from starlette.responses import JSONResponse, StreamingResponse
@@ -1219,9 +1304,28 @@ def build_app(proxy: LoadoutProxy):
         return StreamingResponse(body(), media_type="text/event-stream",
                                  headers={"cache-control": "no-cache", "x-accel-buffering": "no"})
 
-    async def messages(request: Request):
-        body = await request.json()
+    guard = guard or RequestGuard()
+
+    async def admit(request: Request, shape: str):
+        """(body, headers) of an acceptable request, or the response refusing it."""
         headers = {k.lower(): v for k, v in request.headers.items()}
+        refused = guard.refusal(request.method, headers)
+        if refused:
+            log.warning("refused %s %s: %s", request.method, request.url.path, refused[1])
+            return None, _client_error(*refused, shape)
+        try:
+            body = await request.json()
+        except ValueError as e:
+            return None, _client_error(400, f"The request body is not valid JSON: {e}", shape)
+        if not isinstance(body, dict):
+            return None, _client_error(400, "The request body must be a JSON object.", shape)
+        return (body, headers), None
+
+    async def messages(request: Request):
+        ok, refused = await admit(request, "anthropic")
+        if refused:
+            return refused
+        body, headers = ok
         if body.get("stream"):
             return await live(proxy.stream_messages(body, headers), "anthropic")
         try:
@@ -1230,8 +1334,10 @@ def build_app(proxy: LoadoutProxy):
             return failure(e, "anthropic")
 
     async def chat(request: Request):
-        body = await request.json()
-        headers = {k.lower(): v for k, v in request.headers.items()}
+        ok, refused = await admit(request, "openai")
+        if refused:
+            return refused
+        body, headers = ok
         if body.get("stream"):
             return await live(proxy.stream_chat_completions(body, headers), "openai")
         try:
@@ -1239,7 +1345,10 @@ def build_app(proxy: LoadoutProxy):
         except Exception as e:
             return failure(e, "openai")
 
-    async def stats(_request: Request):
+    async def stats(request: Request):
+        refused = guard.refusal(request.method, {k.lower(): v for k, v in request.headers.items()})
+        if refused:
+            return _client_error(*refused, "openai")
         return JSONResponse(proxy.stats)
 
     return Starlette(routes=[

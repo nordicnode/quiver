@@ -146,7 +146,7 @@ def cmd_proxy(args) -> None:
 
     import uvicorn
 
-    from quiver.proxy import CapabilityCache, LoadoutProxy, build_app, default_capability_cache
+    from quiver.proxy import CapabilityCache, LoadoutProxy, RequestGuard, build_app, default_capability_cache
     from quiver.retrieval.hybrid import HybridRetriever
 
     factory = HybridRetriever
@@ -177,7 +177,10 @@ def cmd_proxy(args) -> None:
         print(f"/v1/messages -> {proxy.upstream}  ({how})  apps: ANTHROPIC_BASE_URL={base}")
     if proxy.openai_upstream:
         print(f"/v1/chat/completions -> {proxy.openai_upstream}  (pinned)  apps: OPENAI_BASE_URL={base}/v1")
-    uvicorn.run(build_app(proxy), host=args.host, port=args.port, log_level="warning")
+    # The name it is bound to is a name it is reached by (IP addresses and localhost always are).
+    guard = RequestGuard(allowed_origins=frozenset(args.allow_origin),
+                         allowed_hosts=frozenset([*args.allow_host, args.host]))
+    uvicorn.run(build_app(proxy, guard), host=args.host, port=args.port, log_level="warning")
 
 
 def cmd_init(args) -> None:
@@ -245,6 +248,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--no-cache-breakpoints", action="store_true", help="native mode: don't add cache_control marks")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8787)
+    p.add_argument("--allow-origin", action="append", default=[], metavar="ORIGIN",
+                   help="a web page origin allowed to call the proxy, e.g. https://my-tool.example (repeatable; "
+                        "by default every request from a web page is refused)")
+    p.add_argument("--allow-host", action="append", default=[], metavar="NAME",
+                   help="a DNS name the proxy is reached by besides localhost and IP addresses (repeatable)")
     p.add_argument("-k", type=int, default=8, help="tools loaded per search")
     p.add_argument("--core", nargs="*", default=[], help="tool names that are never deferred")
     p.add_argument("--mode", default=None, choices=["auto", "native", "pinned", "inline"],

@@ -612,3 +612,92 @@ async def test_native_stream_retry_without_a_search_does_not_start_another_round
     msg = check_anthropic(events_of(await collect(p.stream_messages(
         {"stream": True, "tools": anthropic_tools(), "messages": [{"role": "user", "content": TASK}]}))))
     assert msg["content"] == [{"type": "text", "text": "no tools needed"}] and len(http.calls) == 2
+
+
+# ---------------------------------------------------------------- web pages can't drive the proxy (#9)
+
+
+async def asgi_request(app, path, body=b"", headers=(), method="POST"):
+    sent = {"status": None, "body": b""}
+    msgs = [{"type": "http.request", "body": body, "more_body": False}]
+
+    async def receive():
+        return msgs.pop(0) if msgs else {"type": "http.disconnect"}
+
+    async def send(m):
+        if m["type"] == "http.response.start":
+            sent["status"] = m["status"]
+        elif m["type"] == "http.response.body":
+            sent["body"] += m.get("body", b"")
+
+    scope = {"type": "http", "method": method, "path": path, "raw_path": path.encode(), "query_string": b"",
+             "headers": [(k.encode(), v.encode()) for k, v in headers], "http_version": "1.1", "scheme": "http",
+             "server": ("127.0.0.1", 8787), "client": ("127.0.0.1", 5555), "root_path": "", "asgi": {"version": "3.0"}}
+    async with asyncio.timeout(WAIT):
+        await app(scope, receive, send)
+    return sent["status"], sent["body"]
+
+
+def _guarded_app(**guard):
+    from quiver.proxy import RequestGuard
+
+    keys = []
+
+    async def http(url, payload, headers, connect_s):
+        keys.append(headers.get("x-api-key") or headers.get("authorization"))
+        return await StreamHttp(a_start() + a_text(0, "ok") + a_end())(url, payload, headers, connect_s)
+
+    p = LoadoutProxy(upstream="https://up.example", openai_upstream="https://up.example", api_key="sk-SERVER-KEY",
+                     http=http, resilience=fast())
+    return build_app(p, RequestGuard(**guard)), keys
+
+
+BODY_JSON = json.dumps({"model": "x", "max_tokens": 5, "messages": [{"role": "user", "content": "hi"}]}).encode()
+LOCAL = ("host", "127.0.0.1:8787")
+JSON_CT = ("content-type", "application/json")
+
+
+async def test_cross_site_simple_post_is_refused_and_never_reaches_the_upstream():
+    app, keys = _guarded_app()
+    for path in ("/v1/messages", "/v1/chat/completions"):
+        status, _ = await asgi_request(app, path, BODY_JSON, [("content-type", "text/plain"), LOCAL,
+                                                               ("origin", "https://evil.example")])
+        assert status == 403
+        # Without Origin (old browsers), the text/plain body alone is refused.
+        status, _ = await asgi_request(app, path, BODY_JSON, [("content-type", "text/plain;charset=UTF-8"), LOCAL])
+        assert status == 415
+        status, _ = await asgi_request(app, path, BODY_JSON, [JSON_CT, LOCAL, ("sec-fetch-site", "cross-site")])
+        assert status == 403
+    assert keys == []
+
+
+async def test_dns_rebinding_host_is_refused():
+    app, keys = _guarded_app()
+    status, body = await asgi_request(app, "/v1/messages", BODY_JSON, [JSON_CT, ("host", "attacker.example:8787"),
+                                                                       ("sec-fetch-site", "same-origin")])
+    assert status == 403 and json.loads(body)["error"]["type"] == "permission_error"
+    status, _ = await asgi_request(app, "/quiver/stats", headers=[("host", "attacker.example:8787")], method="GET")
+    assert status == 403
+    assert keys == []
+
+
+async def test_agent_apps_and_allowed_origins_still_work():
+    app, keys = _guarded_app(allowed_origins=frozenset({"https://mine.example"}),
+                             allowed_hosts=frozenset({"quiver.internal"}))
+    for hdrs in ([JSON_CT, LOCAL], [JSON_CT, ("host", "localhost:8787")], [JSON_CT, ("host", "[::1]:8787")],
+                 [JSON_CT, ("host", "192.168.1.20:8787")], [JSON_CT, ("host", "quiver.internal:8787")],
+                 [("content-type", "application/json; charset=utf-8"), LOCAL],
+                 [JSON_CT, LOCAL, ("origin", "https://mine.example"), ("sec-fetch-site", "cross-site")]):
+        status, body = await asgi_request(app, "/v1/messages", BODY_JSON, hdrs)
+        assert status == 200, (hdrs, body)
+    assert keys and set(keys) == {"sk-SERVER-KEY"}
+    status, _ = await asgi_request(app, "/quiver/stats", headers=[LOCAL], method="GET")
+    assert status == 200
+
+
+async def test_malformed_json_is_a_400_in_the_clients_format():
+    app, _ = _guarded_app()
+    status, body = await asgi_request(app, "/v1/chat/completions", b"{not json", [JSON_CT, LOCAL])
+    assert status == 400 and json.loads(body)["error"]["type"] == "invalid_request_error"
+    status, body = await asgi_request(app, "/v1/messages", b"[1, 2]", [JSON_CT, LOCAL])
+    assert status == 400 and json.loads(body)["type"] == "error"
