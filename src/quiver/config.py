@@ -24,7 +24,10 @@ settings:
     github__list_issues: { fields: [number, title, state, user.login], max_items: 30 }
 ```
 
-``${VAR}`` and ``${VAR:-default}`` are expanded from the environment.
+``${VAR}`` is expanded from the environment, and an unset ``VAR`` is an error naming where
+it is used. ``${VAR:-default}`` uses the default when VAR is unset or empty, ``${VAR-default}``
+only when it is unset (as in a POSIX shell). Values are type-checked: a wrong type is an
+error naming the key, never silently coerced (``enabled: "false"`` is not true).
 """
 
 from __future__ import annotations
@@ -37,17 +40,97 @@ from typing import Any
 
 import yaml
 
-_VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+_VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?-)([^}]*))?\}")
 
 
-def _expand(value: Any) -> Any:
+class ConfigError(ValueError):
+    pass
+
+
+def _expand(value: Any, where: str = "") -> Any:
     if isinstance(value, str):
-        return _VAR.sub(lambda m: os.environ.get(m.group(1), m.group(2) or ""), value)
+
+        def sub(m: re.Match) -> str:
+            var, op, default = m.group(1), m.group(2), m.group(3) or ""
+            val = os.environ.get(var)
+            if op == ":-" and not val:
+                return default
+            if op == "-" and val is None:
+                return default
+            if val is None:
+                raise ConfigError(f"{where or 'config'}: ${{{var}}} is not set "
+                                  f"(set it, or give a default with ${{{var}:-...}})")
+            return val
+
+        return _VAR.sub(sub, value)
     if isinstance(value, list):
-        return [_expand(v) for v in value]
+        return [_expand(v, f"{where}[{i}]") for i, v in enumerate(value)]
     if isinstance(value, dict):
-        return {k: _expand(v) for k, v in value.items()}
+        return {k: _expand(v, f"{where}.{k}" if where else str(k)) for k, v in value.items()}
     return value
+
+
+# ---------------------------------------------------------------- typed reads
+
+def _str(d: dict, key: str, where: str, default: str | None = None) -> str | None:
+    v = d.get(key, default)
+    if v is None or isinstance(v, str):
+        return v
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return str(v)
+    raise ConfigError(f"{where}.{key} must be a string, not {type(v).__name__}")
+
+
+def _bool(d: dict, key: str, where: str, default: bool) -> bool:
+    v = d.get(key, default)
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, str) and v.strip().lower() in ("true", "yes", "on", "1", "false", "no", "off", "0"):
+        return v.strip().lower() in ("true", "yes", "on", "1")  # e.g. an expanded "${FLAG}"
+    raise ConfigError(f"{where}.{key} must be true or false, not {v!r}")
+
+
+def _num(d: dict, key: str, where: str, default: float, kind: type = float) -> Any:
+    v = d.get(key, default)
+    if isinstance(v, bool):
+        raise ConfigError(f"{where}.{key} must be a number, not {v!r}")
+    try:
+        out = kind(v)
+    except (TypeError, ValueError):
+        raise ConfigError(f"{where}.{key} must be a number, not {v!r}") from None
+    if kind is int and isinstance(v, float) and v != int(v):
+        raise ConfigError(f"{where}.{key} must be a whole number, not {v!r}")
+    return out
+
+
+def _strs(d: dict, key: str, where: str) -> list[str]:
+    v = d.get(key)
+    if v is None:
+        return []
+    if not isinstance(v, list):
+        raise ConfigError(f"{where}.{key} must be a list, not {type(v).__name__}")
+    for i, x in enumerate(v):
+        if isinstance(x, (dict, list)) or x is None:
+            raise ConfigError(f"{where}.{key}[{i}] must be a string, not {x!r}")
+    return [str(x) for x in v]
+
+
+def _map(d: dict, key: str, where: str) -> dict[str, Any]:
+    v = d.get(key)
+    if v is None:
+        return {}
+    if not isinstance(v, dict):
+        raise ConfigError(f"{where}.{key} must be a mapping, not {type(v).__name__}")
+    return v
+
+
+def _str_map(d: dict, key: str, where: str) -> dict[str, str]:
+    out = {}
+    for k, v in _map(d, key, where).items():
+        if isinstance(v, (dict, list)) or v is None:
+            raise ConfigError(f"{where}.{key}.{k} must be a string, not {v!r}")
+        out[str(k)] = str(v)
+    return out
 
 
 @dataclass
@@ -126,53 +209,65 @@ def load_config(path: str | Path | None) -> Config:
                 break
     if path is None:
         return Config()
-    raw = _expand(yaml.safe_load(Path(path).read_text()) or {})
+    raw = yaml.safe_load(Path(path).read_text()) or {}
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{path}: expected a mapping at the top level")
+    raw_servers = _map(raw, "servers", "config")
+    raw = _expand({k: v for k, v in raw.items() if k != "servers"})
     servers = []
-    for name, spec in (raw.get("servers") or {}).items():
+    for name, spec in raw_servers.items():
         name = str(name)
+        where = f"servers.{name}"
         if "__" in name or name.startswith("_") or name.endswith("_"):
-            raise ValueError(f"server name {name!r}: '__' separates server and tool in tool names "
-                             "(server__tool), so a server name can't contain it or start or end with '_'")
+            raise ConfigError(f"server name {name!r}: '__' separates server and tool in tool names "
+                              "(server__tool), so a server name can't contain it or start or end with '_'")
         spec = spec or {}
+        if not isinstance(spec, dict):
+            raise ConfigError(f"{where} must be a mapping")
+        # A disabled server's variables need not be set: expand "enabled" first.
+        if not _bool({"enabled": _expand(spec.get("enabled", True), f"{where}.enabled")}, "enabled", where, True):
+            servers.append(ServerConfig(name=name, enabled=False))
+            continue
+        spec = _expand(spec, where)
         servers.append(
             ServerConfig(
                 name=name,
-                command=spec.get("command"),
-                args=[str(a) for a in spec.get("args", [])],
-                env={k: str(v) for k, v in (spec.get("env") or {}).items()},
-                cwd=spec.get("cwd"),
-                url=spec.get("url"),
-                headers={k: str(v) for k, v in (spec.get("headers") or {}).items()},
-                enabled=spec.get("enabled", True),
+                command=_str(spec, "command", where),
+                args=_strs(spec, "args", where),
+                env=_str_map(spec, "env", where),
+                cwd=_str(spec, "cwd", where),
+                url=_str(spec, "url", where),
+                headers=_str_map(spec, "headers", where),
+                enabled=_bool(spec, "enabled", where, True),
             )
         )
-    s = raw.get("settings") or {}
-    dense = s.get("dense") or {}
+    s = _map(raw, "settings", "config")
+    dense = _map(s, "dense", "settings")
     settings = Settings(
-        expose=s.get("expose", "loadout"),
-        max_tools=int(s.get("max_tools", 8)),
-        pinned=list(s.get("pinned", [])),
-        dense_backend=dense.get("backend", "none"),
-        dense_model=dense.get("model"),
-        result_budget_chars=int(s.get("result_budget_chars", 12_000)),
-        policies=s.get("policies") or {},
-        call_timeout_s=float(s.get("call_timeout_s", 120)),
-        warm_start=int(s.get("warm_start", 5)),
-        memo_ttl_s=float(s.get("memo_ttl_s", 60)),
-        allow_flagged=[str(x) for x in (s.get("allow_flagged") or [])],
-        pin_definitions=bool(s.get("pin_definitions", True)),
-        heartbeat_s=float(s.get("heartbeat_s", 30)),
+        expose=_str(s, "expose", "settings", "loadout"),
+        max_tools=_num(s, "max_tools", "settings", 8, int),
+        pinned=_strs(s, "pinned", "settings"),
+        dense_backend=_str(dense, "backend", "settings.dense", "none"),
+        dense_model=_str(dense, "model", "settings.dense"),
+        result_budget_chars=_num(s, "result_budget_chars", "settings", 12_000, int),
+        policies=_map(s, "policies", "settings"),
+        call_timeout_s=_num(s, "call_timeout_s", "settings", 120.0),
+        warm_start=_num(s, "warm_start", "settings", 5, int),
+        memo_ttl_s=_num(s, "memo_ttl_s", "settings", 60.0),
+        allow_flagged=_strs(s, "allow_flagged", "settings"),
+        pin_definitions=_bool(s, "pin_definitions", "settings", True),
+        heartbeat_s=_num(s, "heartbeat_s", "settings", 30.0),
     )
     if s.get("project"):
         settings.project = str(s["project"])
     if s.get("data_dir"):
         settings.data_dir = Path(s["data_dir"]).expanduser()
     if settings.expose not in ("loadout", "meta", "all"):
-        raise ValueError("settings.expose must be loadout, meta or all")
-    px = raw.get("proxy") or {}
+        raise ConfigError("settings.expose must be loadout, meta or all")
+    px = _map(raw, "proxy", "config")
     unknown = set(px) - {"upstream", "openai_upstream", "mode"}
     if unknown:
-        raise ValueError(f"unknown proxy setting(s): {', '.join(sorted(unknown))}")
+        raise ConfigError(f"unknown proxy setting(s): {', '.join(sorted(unknown))}")
     proxy = ProxyConfig(upstream=px.get("upstream") or None, openai_upstream=px.get("openai_upstream") or None,
                         mode=px.get("mode") or None)
     return Config(servers=servers, settings=settings, proxy=proxy)
