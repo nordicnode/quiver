@@ -75,8 +75,11 @@ Other gateway behaviour:
 ## The model proxy (`quiver proxy`)
 
 The proxy sits between an agent app and the model API rather than between the agent and its
-MCP servers. It serves `/v1/messages` (Anthropic format) and `/v1/chat/completions` (OpenAI
-format). When a request carries 12 or more tools, the proxy keeps all but the `--core` tools
+MCP servers. It works with any model API in either of two wire formats: `/v1/messages`
+(Anthropic format) forwards to `--upstream`, and `/v1/chat/completions` (OpenAI format, which
+most providers and local servers speak) forwards to `--openai-upstream`. There is no default
+provider: you name at least one upstream, and a request in a format you gave no upstream for
+gets a 404 saying which flag is missing. When a request carries 12 or more tools, the proxy keeps all but the `--core` tools
 out of the prompt, adds one search tool, answers the model's searches itself with the Quiver
 planner, and returns the first real answer. The client never sees the search turns. Requests
 with fewer tools pass straight through.
@@ -84,8 +87,8 @@ with fewer tools pass straight through.
 Three ways to load what the search found (`--mode`):
 
 - **native**: tools are marked `defer_loading` and loaded with `tool_reference` blocks. Works
-  with providers that support deferred loading in the Anthropic format (DeepSeek,
-  anthropic.com); the provider keeps the prompt cache valid. In this mode the proxy also adds
+  with Anthropic-format upstreams that support deferred loading; the provider keeps the prompt
+  cache valid. In this mode the proxy also adds
   `cache_control` breakpoints (never more than four counting the client's own; turn off with
   `--no-cache-breakpoints`).
 - **pinned**: the tools array sent upstream never changes. It holds the search tool, a
@@ -99,9 +102,32 @@ Three ways to load what the search found (`--mode`):
 - **inline**: found tools are appended to the tools array. Explicit only, because it costs a
   full prompt-cache rewrite on every load.
 
-`auto` (the default) picks native for DeepSeek and anthropic.com Anthropic-format upstreams and
-pinned everywhere else; `/chat/completions` always uses pinned. Tools are serialised
-canonically (sorted keys, core tools sorted by name), so equal catalogs give equal bytes.
+`/chat/completions` always uses pinned. For `/v1/messages`, `auto` (the default) finds out
+whether the upstream supports native mode by trying it, rather than guessing from the host
+name:
+
+- While an upstream and model pair is unknown, a request that would defer tools is sent
+  natively and checked. Native is confirmed when a request carrying `tool_reference` blocks
+  comes back and calls only tools that were loaded.
+- The upstream **rejects** deferred loading when it answers the native request with a 4xx
+  (an unknown `defer_loading` field or `tool_reference` block). Because a 4xx can also mean a
+  bad key or model name, the proxy answers the same request in pinned mode: if that succeeds,
+  native is marked unsupported; if it fails too, the client gets that error and nothing is
+  learned.
+- The upstream **ignores** deferred loading when the model calls a deferred tool that no
+  search loaded: the upstream must have shown it the tool's schema. Native is marked
+  unsupported.
+- On either failure the request is answered in pinned mode before anything reaches the
+  client. A streamed request is held back during the check and released once it passes, so
+  the client never sees the failed try; once the answer is known, streams are live from the
+  start.
+- The result is kept per upstream URL and model, in memory and in
+  `~/.cache/quiver/upstreams.json` (`--capability-cache PATH`, or `''` for memory only).
+  Entries older than a week are checked again. A request that ends without a search leaves
+  the pair unknown, and the next one checks again.
+
+`--mode native|pinned|inline` skips the check. Tools are serialised canonically (sorted keys,
+core tools sorted by name), so equal catalogs give equal bytes.
 
 ## Streaming
 

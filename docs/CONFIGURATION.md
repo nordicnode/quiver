@@ -30,6 +30,11 @@ settings:
   warm_start: 5                    # preload this many of the project's favourite tools
   policies:                        # per-tool result shaping
     github__list_issues: { fields: [number, title, state, user.login], max_items: 30 }
+
+proxy:                             # quiver proxy (flags and environment variables win)
+  openai_upstream: https://api.your-provider.com/v1   # OpenAI-compatible API
+  # upstream: https://api.your-provider.com           # Anthropic-format API
+  mode: auto                       # auto | native | pinned | inline
 ```
 
 `${VAR}` and `${VAR:-default}` are expanded from the environment. Tool names are
@@ -49,7 +54,7 @@ variables below.
 | `QUIVER_HOME` | Where Quiver keeps its data (default `~/.quiver`) |
 | `QUIVER_PROJECT` | Which project's usage memory to use (default: the current folder's name) |
 | `QUIVER_LLM_BASE_URL`, `QUIVER_LLM_MODEL`, `QUIVER_LLM_API_KEY` | The model `quiver expand` uses to write example requests |
-| `QUIVER_UPSTREAM`, `QUIVER_OPENAI_UPSTREAM` | Default proxy upstreams, same as `--upstream` and `--openai-upstream` |
+| `QUIVER_UPSTREAM`, `QUIVER_OPENAI_UPSTREAM` | Proxy upstreams, same as `--upstream` and `--openai-upstream` |
 | `QUIVER_UPSTREAM_KEY` | API key the proxy sends upstream; when unset, the client's own key is passed through |
 | `QUIVER_DENSE_MODEL` | Default embedding model when none is configured: a fastembed model name, or the folder of a model trained with `scripts/train_retriever.py` (see [TRAINING.md](TRAINING.md)) |
 
@@ -62,7 +67,7 @@ variables below.
 | `quiver search "task"` | Shows the tools Quiver would load for a task, and why (`-k`, `--json`) |
 | `quiver expand` | Has an LLM write example requests for every tool, which improves search |
 | `quiver serve` | Runs the gateway over stdio, or `--http HOST:PORT` for Streamable HTTP |
-| `quiver proxy` | Runs the model proxy (flags below) |
+| `quiver proxy` | Runs the model proxy in front of your model API (flags below) |
 | `quiver eval` | Runs the built-in retrieval benchmark (`-k`, `--dense`, `--no-examples`) |
 
 `serve`, `search`, `status` and `expand` take `-c/--config` and `--demo` (a built-in fleet of
@@ -70,11 +75,17 @@ ten fake servers, no setup needed).
 
 ## Proxy flags
 
+There is no default provider. Give at least one upstream; each comes from its flag, else its
+environment variable, else the `proxy:` section of `quiver.yaml`. With neither, `quiver proxy`
+exits and shows an example. A request in a format with no upstream gets a 404.
+
 | Flag | Default | Meaning |
 |---|---|---|
-| `--upstream URL` | `https://api.deepseek.com/anthropic` | Anthropic-format model API for `/v1/messages` |
-| `--openai-upstream URL` | `https://api.deepseek.com` | OpenAI-format model API for `/v1/chat/completions` (`/chat/completions` is appended) |
-| `--mode` | `auto` | `native`, `pinned` or `inline`; see [HOW-IT-WORKS.md](HOW-IT-WORKS.md#the-model-proxy-quiver-proxy) |
+| `--upstream URL` | none | Anthropic-format model API, served at `/v1/messages` (`/v1/messages` is appended) |
+| `--openai-upstream URL` | none | OpenAI-compatible model API, served at `/v1/chat/completions` (`/chat/completions` is appended, so give the base that ends before it, usually `.../v1`) |
+| `-c`, `--config` | `quiver.yaml` if present | Where to read the `proxy:` section |
+| `--mode` | `auto` | `native`, `pinned` or `inline`; `auto` checks whether the upstream supports native and remembers it; see [HOW-IT-WORKS.md](HOW-IT-WORKS.md#the-model-proxy-quiver-proxy) |
+| `--capability-cache PATH` | `~/.cache/quiver/upstreams.json` | Where `auto` remembers which upstreams support native mode (`''`: memory only) |
 | `--host`, `--port` | `127.0.0.1`, `8787` | Where the proxy listens |
 | `-k` | `8` | Tools loaded per search |
 | `--core NAME ...` | none | Tools that are never held back |

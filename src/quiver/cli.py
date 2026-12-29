@@ -126,10 +126,27 @@ def cmd_expand(args) -> None:
     anyio.run(go)
 
 
+NO_UPSTREAM = ("quiver proxy needs the model API to forward to, e.g. "
+               "quiver proxy --openai-upstream https://api.your-provider.com/v1 "
+               "(OpenAI format) or --upstream URL (Anthropic format)")
+
+
+def proxy_upstreams(args, cfg: Config) -> tuple[str | None, str | None]:
+    """The proxy's upstreams: a flag, else the environment, else quiver.yaml. No default."""
+    return (args.upstream or os.environ.get("QUIVER_UPSTREAM") or cfg.proxy.upstream,
+            args.openai_upstream or os.environ.get("QUIVER_OPENAI_UPSTREAM") or cfg.proxy.openai_upstream)
+
+
 def cmd_proxy(args) -> None:
+    cfg = load_config(args.config)
+    upstream, openai_upstream = proxy_upstreams(args, cfg)
+    if not (upstream or openai_upstream):
+        sys.exit(NO_UPSTREAM)
+    mode = args.mode or cfg.proxy.mode or "auto"
+
     import uvicorn
 
-    from quiver.proxy import LoadoutProxy, build_app
+    from quiver.proxy import CapabilityCache, LoadoutProxy, build_app, default_capability_cache
     from quiver.retrieval.hybrid import HybridRetriever
 
     factory = HybridRetriever
@@ -147,12 +164,19 @@ def cmd_proxy(args) -> None:
         [UpstreamSpec(u, "openai") for u in args.openai_fallback]
     res = ResilienceConfig(max_concurrency=args.max_concurrency or None, default_max_tokens=args.default_max_tokens,
                            fallbacks=fallbacks)
-    proxy = LoadoutProxy(upstream=args.upstream, openai_upstream=args.openai_upstream, core=args.core,
-                         max_tools=args.k, retriever_factory=factory, mode=args.mode,
-                         cache_breakpoints=not args.no_cache_breakpoints, resilience=res)
-    print(f"mode: {proxy.mode} (/v1/messages), {proxy.mode_for('openai')} (/v1/chat/completions)")
-    print(f"Quiver proxy -> {proxy.upstream} | {proxy.openai_upstream}  "
-          f"(set ANTHROPIC_BASE_URL=http://{args.host}:{args.port} or OPENAI_BASE_URL=http://{args.host}:{args.port}/v1)")
+    cache_path = default_capability_cache() if args.capability_cache is None else args.capability_cache
+    proxy = LoadoutProxy(upstream=upstream, openai_upstream=openai_upstream, core=args.core,
+                         max_tools=args.k, retriever_factory=factory, mode=mode,
+                         cache_breakpoints=not args.no_cache_breakpoints, resilience=res,
+                         capabilities=CapabilityCache(cache_path or None))
+    base = f"http://{args.host}:{args.port}"
+    if proxy.upstream:
+        how = proxy.mode
+        if how == "auto":
+            how = "auto: native if the upstream supports deferred loading, else pinned; checked on first use"
+        print(f"/v1/messages -> {proxy.upstream}  ({how})  apps: ANTHROPIC_BASE_URL={base}")
+    if proxy.openai_upstream:
+        print(f"/v1/chat/completions -> {proxy.openai_upstream}  (pinned)  apps: OPENAI_BASE_URL={base}/v1")
     uvicorn.run(build_app(proxy), host=args.host, port=args.port, log_level="warning")
 
 
@@ -200,11 +224,18 @@ def main(argv: list[str] | None = None) -> None:
     common(p)
     p.set_defaults(fn=cmd_expand)
 
-    p = sub.add_parser("proxy", help="model proxy with built-in tool search, Anthropic and OpenAI formats "
-                                     "(DeepSeek by default)")
-    p.add_argument("--upstream", help="upstream Anthropic-format base URL (default: DeepSeek)")
-    p.add_argument("--openai-upstream", help="upstream OpenAI-format base URL for /v1/chat/completions "
-                                             "(default: DeepSeek)")
+    p = sub.add_parser("proxy", help="model proxy with built-in tool search, for any Anthropic-format or "
+                                     "OpenAI-compatible model API",
+                       description="Forward to your model API with Quiver's tool search built in. Give at least "
+                                   "one upstream: --openai-upstream for an OpenAI-compatible API (served at "
+                                   "/v1/chat/completions), --upstream for an Anthropic-format API (served at "
+                                   "/v1/messages), or both.")
+    p.add_argument("-c", "--config", help="path to quiver.yaml (its proxy: section)")
+    p.add_argument("--upstream", help="Anthropic-format base URL, served at /v1/messages "
+                                      "(or $QUIVER_UPSTREAM, or proxy.upstream in quiver.yaml)")
+    p.add_argument("--openai-upstream", help="OpenAI-compatible base URL, served at /v1/chat/completions, e.g. "
+                                             "https://api.your-provider.com/v1 (or $QUIVER_OPENAI_UPSTREAM, or "
+                                             "proxy.openai_upstream in quiver.yaml)")
     p.add_argument("--fallback", action="append", default=[], help="fallback Anthropic-format base URL (repeatable)")
     p.add_argument("--openai-fallback", action="append", default=[], help="fallback OpenAI-format base URL")
     p.add_argument("--max-concurrency", type=int, default=0,
@@ -216,10 +247,14 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--port", type=int, default=8787)
     p.add_argument("-k", type=int, default=8, help="tools loaded per search")
     p.add_argument("--core", nargs="*", default=[], help="tool names that are never deferred")
-    p.add_argument("--mode", default="auto", choices=["auto", "native", "pinned", "inline"],
-                   help="native: defer_loading + tool_reference (DeepSeek, Anthropic); pinned: fixed tool list, "
+    p.add_argument("--mode", default=None, choices=["auto", "native", "pinned", "inline"],
+                   help="Anthropic format only (default: auto, which checks whether the upstream supports native "
+                        "and remembers it). native: defer_loading + tool_reference; pinned: fixed tool list, "
                         "found tools in the message stream, run through quiver_call (cache-safe anywhere); "
                         "inline: found tools appended to the list (breaks the prompt cache on each load)")
+    p.add_argument("--capability-cache", default=None, metavar="PATH",
+                   help="file that remembers which upstreams support native mode (default: "
+                        "~/.cache/quiver/upstreams.json; '' to keep it in memory only)")
     p.add_argument("--dense", default=os.environ.get("QUIVER_DENSE_MODEL") or "snowflake/snowflake-arctic-embed-m",
                    help="embedding model or exported model directory (default: $QUIVER_DENSE_MODEL, else "
                         "snowflake/snowflake-arctic-embed-m); '' for BM25 only")
