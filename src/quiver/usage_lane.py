@@ -138,7 +138,7 @@ class Isotonic:
 class UsageLane:
     """Past requests as a separate, calibrated retrieval channel (see the module docstring)."""
 
-    def __init__(self, neighbours: int = 10, feature: str = "max", prior: float = 2.0, min_logs: int = 20,
+    def __init__(self, neighbours: int = 20, feature: str = "max", prior: float = 2.0, min_logs: int = 20,
                  fusion: str = "prp") -> None:
         if feature not in ("max", "noisy-or", "vote"):
             raise ValueError(f"unknown feature {feature!r}")

@@ -73,3 +73,14 @@ more candidates join the **CV inside the logs** (same folds, same score); nothin
   s slots and main fills the rest, versus the default probability-ranking fusion `prp`.
 The variant with the best CV complete@5 + complete@10 is frozen and run once on the test slice;
 the other fusion's test numbers are reported too, as a comparison only.
+
+## Frozen before the blind run (2026-12-29, from CV inside the logs only; raw: `evals/usage-lane/cv.txt`)
+
+5-fold CV over the 700 logged requests, complete@5 / @10, main = 30.1 / 40.3:
+- best: **m=20, feature `max`, fusion `prp`: 37.9 / 49.0 (+16.4 summed)**; m=10 max prp
+  37.9 / 48.7; every `prp` variant gained +10.0 to +16.4.
+- reserved slots were far behind: best `slots-2` (m=20, `vote` or `noisy-or`) +3.7 summed, and
+  every `slots` variant *lowered* complete@5 (26.9–29.7 vs 30.1).
+Frozen: `UsageLane(neighbours=20, feature="max", fusion="prp")` (now the defaults). Comparison
+reported alongside: m=20 `vote` `slots-2`. Note: all 700 logged requests' tools are in the
+ToolBench test corpus (13,862 tools, not the ~25k guessed above).
