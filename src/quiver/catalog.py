@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import logging
 import re
@@ -19,6 +20,7 @@ _BAD = re.compile(r"[^A-Za-z0-9_-]+")
 _CLEAN_SERVER = re.compile(r"[A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*")
 _CLEAN_TOOL = re.compile(r"[A-Za-z0-9_-]+")
 _TAG = 10  # hex digits of the hash that marks an escaped name
+_VERSIONS = itertools.count(1)  # process-wide, so a version is never reused by another catalog
 
 
 def _tag(*parts: str) -> str:
@@ -110,6 +112,13 @@ class Catalog:
         self._tools: dict[str, ToolRecord] = {}
         self._origin: dict[tuple[str, str], str] = {}  # (server, upstream name) -> exposed name
         self.collisions: list[tuple[str, tuple[str, str], tuple[str, str]]] = []
+        self.version = next(_VERSIONS)
+
+    def _bump(self) -> None:
+        """A new version after every change. Caches of anything derived from a catalog key on
+        ``catalog.version``: unlike ``id(catalog)`` it is never shared by two catalogs, and
+        unlike ``len`` it changes when a tool is replaced."""
+        self.version = next(_VERSIONS)
 
     def __len__(self) -> int:
         return len(self._tools)
@@ -121,6 +130,7 @@ class Catalog:
         return qname in self._tools
 
     def add(self, rec: ToolRecord) -> None:
+        self._bump()
         key = (rec.server, rec.name)
         if key in self._origin:  # the same tool again: an update, not a collision
             del self._tools[self._origin.pop(key)]
@@ -160,6 +170,7 @@ class Catalog:
         self._origin[(rec.server, rec.name)] = q
 
     def replace_server(self, server: str, records: list[ToolRecord]) -> None:
+        self._bump()
         for key in [k for k in self._origin if k[0] == server]:
             del self._tools[self._origin.pop(key)]
         for r in records:

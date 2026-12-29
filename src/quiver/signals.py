@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import re
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 
 from quiver.catalog import Catalog, ToolRecord
 from quiver.text import split_identifier, tokenize
@@ -160,20 +160,23 @@ def is_read_only(rec: ToolRecord) -> bool:
     return names_a_read(rec)
 
 
-_WORDS_CACHE: dict[tuple[int, int], frozenset[str]] = {}
+_WORDS_CACHE: OrderedDict[int, frozenset[str]] = OrderedDict()
 
 
 def catalog_words(catalog: Catalog) -> frozenset[str]:
     """Lowercase words of every server and tool name in the catalog."""
-    key = (id(catalog), len(catalog))
-    if key not in _WORDS_CACHE:
-        if len(_WORDS_CACHE) > 8:
-            _WORDS_CACHE.clear()
+    key = catalog.version  # never id(): ids of freed catalogs are reused
+    hit = _WORDS_CACHE.get(key)
+    if hit is None:
         words: set[str] = set()
         for r in catalog:
             words.update(w.lower() for w in split_identifier(f"{r.server} {r.name}").split())
-        _WORDS_CACHE[key] = frozenset(words)
-    return _WORDS_CACHE[key]
+        hit = _WORDS_CACHE[key] = frozenset(words)
+        while len(_WORDS_CACHE) > 16:
+            _WORDS_CACHE.popitem(last=False)
+    else:
+        _WORDS_CACHE.move_to_end(key)
+    return hit
 
 
 def names_something(text: str, known: set[str] | frozenset[str] = frozenset()) -> bool:

@@ -69,3 +69,53 @@ def test_server_names_with_the_separator_are_rejected(tmp_path):
     p.write_text("servers:\n  files__admin:\n    command: x\n")
     with pytest.raises(ValueError, match="files__admin"):
         load_config(p)
+
+
+# ---------------------------------------------------------------- #17 caches keyed on the catalog's content version
+
+def _cat(server, names):
+    cat = Catalog()
+    for n in names:
+        cat.add(ToolRecord(server=server, name=n))
+    return cat
+
+
+def test_catalog_words_never_come_from_another_catalog():
+    import gc
+
+    from quiver.signals import catalog_words
+
+    for _ in range(200):  # freed catalogs' ids get reused; versions never do
+        a = _cat("slack", ["post_message", "list_channels"])
+        assert "slack" in catalog_words(a)
+        del a
+        gc.collect()
+        b = _cat("github", ["create_issue", "list_repos"])
+        assert "slack" not in catalog_words(b)
+        del b
+        gc.collect()
+
+
+def test_catalog_version_changes_on_every_mutation():
+    from quiver.signals import catalog_words
+
+    cat = _cat("gh", ["list_issues"])
+    v = cat.version
+    assert "gh" in catalog_words(cat)  # warms the cache
+    cat.add(ToolRecord(server="gh", name="list_issues", description="same name, new definition"))
+    assert cat.version != v  # a replacement keeps len() but is a new version
+    cat.replace_server("gh", [ToolRecord(server="gh", name="merge_pull")])
+    assert "merge" in catalog_words(cat)
+
+
+def test_planner_vocabulary_follows_a_reassigned_catalog():
+    from quiver.planner import Planner
+    from quiver.retrieval.hybrid import HybridRetriever
+
+    a, b = _cat("slack", ["post_message"]), _cat("github", ["create_issue"])
+    retr = HybridRetriever()
+    retr.build(list(a))
+    p = Planner(a, retr)
+    first = p.actions()
+    p.catalog = b
+    assert p.actions() is not first and "create" in p.actions()

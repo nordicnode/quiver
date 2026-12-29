@@ -115,7 +115,7 @@ class Planner:
         """Words that ask for something, learned from the catalog: the first word of every
         tool name ("list", "book", "cancel") and of every example request ("bounce",
         "ping", "catch"), which is how people actually start a request."""
-        key = (id(self.catalog), len(self.catalog))
+        key = self.catalog.version
         if getattr(self, "_actions_key", None) != key:
             from quiver.text import split_identifier
 
@@ -140,7 +140,7 @@ class Planner:
         return self._actions
 
     def vocab(self) -> AppVocabulary:
-        key = (id(self.catalog), len(self.catalog))
+        key = self.catalog.version
         if self._vocab is None or self._vocab_key != key:
             self._vocab = AppVocabulary(self.catalog)
             self._vocab_key = key
@@ -149,7 +149,7 @@ class Planner:
     def _producers(self, rec, param: str, task: str):
         from quiver.signals import catalog_words, names_something
 
-        key = (rec.qualified, param, names_something(task, catalog_words(self.catalog)), id(self.catalog), len(self.catalog),
+        key = (rec.qualified, param, names_something(task, catalog_words(self.catalog)), self.catalog.version,
                getattr(self.usage, "flow_version", 0))
         cache = self.__dict__.setdefault("_prod_cache", {})
         if key not in cache:
