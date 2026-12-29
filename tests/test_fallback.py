@@ -62,10 +62,10 @@ def test_spelling_backs_off_for_a_typo():
 
 
 async def test_gateway_marks_a_fallback_loadout(tmp_path):
+    from realfixture import real_records
+
     from quiver.config import Config, Settings
     from quiver.gateway import Gateway
-
-    from realfixture import real_records
 
     gw = Gateway(Config(settings=Settings(data_dir=tmp_path, warm_start=0)), usage=UsageStore())
     recs = real_records()

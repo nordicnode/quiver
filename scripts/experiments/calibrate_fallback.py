@@ -9,13 +9,13 @@ from pathlib import Path
 
 WT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(WT / "src"), str(WT / "scripts")]
-from realfix_eval import DEV  # noqa: E402
-from toolret_eval import load  # noqa: E402
+from realfix_eval import DEV
+from toolret_eval import load
 
-from quiver.catalog import Catalog  # noqa: E402
-from quiver.planner import Planner  # noqa: E402
-from quiver.prior import PriorChannel, evidence_share  # noqa: E402
-from quiver.retrieval.hybrid import HybridRetriever  # noqa: E402
+from quiver.catalog import Catalog
+from quiver.planner import Planner
+from quiver.prior import PriorChannel, evidence_share
+from quiver.retrieval.hybrid import HybridRetriever
 
 edges = [0.0, 1e-9, 0.2, 0.4, 0.6, 0.8, 1.0001]
 B = defaultdict(lambda: [0, 0, 0, 0, 0])  # n, main any, prior any, main complete, prior complete
