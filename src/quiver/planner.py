@@ -75,7 +75,7 @@ class Literals:
 
 
 class RegexLiterals(Literals):
-    """The old hand patterns (signals.ENTITY_PATTERNS), for comparison only."""
+    """The hand patterns (signals.ENTITY_PATTERNS)."""
 
     def __init__(self, catalog, text: str) -> None:
         from quiver.signals import extract_entities
@@ -192,9 +192,11 @@ class Planner:
         self.lane: UsageLane | None = None
         self._lane_state: tuple | None = None
         # Evidence-absence fallback (quiver.prior), QUIVER_FALLBACK=0 turns it off.
-        # How values in a request are matched to parameters: "learned" (quiver.grounding) or the
-        # old hand patterns ("regex", kept only for the A/B measurement).
-        self.grounding = os.environ.get("QUIVER_GROUNDING", "learned")
+        # How values in a request are matched to parameters: "regex" (the hand patterns in
+        # quiver.signals) or "learned" (quiver.grounding). Learned won the outside ToolRet blind
+        # sets but lost the demo blind sets, so by the pre-registered rule it stays opt-in
+        # (evals/PREREG-real-server-fixes.md).
+        self.grounding = os.environ.get("QUIVER_GROUNDING", "regex")
         self.use_fallback = os.environ.get("QUIVER_FALLBACK", "1") not in ("0", "", "off", "false")
         self._prior = None
 
@@ -264,10 +266,12 @@ class Planner:
         if not self.use_signals or not base:
             return base[:15]
         aff = self.vocab().affinity(text) or {}
-        if not aff and entities:
+        if entities and (not aff or self.grounding == "learned"):
             # A literal that only one app takes ("#design" -> a Slack channel, "PAY-12" ->
-            # a Jira key) names that app as clearly as saying it.
-            aff = entities.apps()
+            # a Jira key, "facebook/react" -> the repo-docs server) names that app as clearly
+            # as saying it. Learned grounding is evidence of its own, so it adds to the words.
+            for s, n in entities.apps().items():
+                aff[s] = aff.get(s, 0) + n
         paths: list[tuple[float, list[str]]] = [(1.0, [k for k, _ in base])]
         if aff:
             # The request names an app: that app's tools first, in retrieval order, then the rest.

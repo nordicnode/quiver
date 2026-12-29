@@ -31,7 +31,7 @@ GENERIC = set(tokenize(
 
 
 class AppVocabulary:
-    def __init__(self, catalog: Catalog, purity: float = 0.75, min_tools: int = 2, literal_mode: str = "learned") -> None:
+    def __init__(self, catalog: Catalog, purity: float = 0.75, min_tools: int = 2, literal_mode: str = "regex") -> None:
         self.literal_mode = literal_mode
         by_server: dict[str, Counter] = defaultdict(Counter)
         for rec in catalog:

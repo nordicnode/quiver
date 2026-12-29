@@ -73,14 +73,16 @@ def toolret(sets, data: Path, dense: str | None, out: dict) -> None:
               flush=True)
 
 
-def demo(dense: str | None, out: dict) -> None:
+def demo(dense: str | None, out: dict, dev: bool = False) -> None:
     from quiver import evals
     from quiver.evals_blind import BLIND as B1
     from quiver.evals_blind2 import BLIND2
     from quiver.evals_blind3 import BLIND3
     from quiver.evals_blind4 import BLIND4
 
-    for name, tasks in (("blind", B1), ("blind2", BLIND2), ("blind3", BLIND3), ("blind4", BLIND4)):
+    sets = ((("heldout", evals.HELDOUT), ("tuned", evals.TASKS)) if dev else
+            (("blind", B1), ("blind2", BLIND2), ("blind3", BLIND3), ("blind4", BLIND4)))
+    for name, tasks in sets:
         row = {}
         for k in (3, 5, 8):
             s = evals.run(k, make_retriever(dense), tasks, True, True)[-1]
@@ -101,8 +103,8 @@ def main() -> None:
     only = set(filter(None, a.only.split(",")))
     for s in a.sets.split(","):
         print(f"[{a.label}] {s}", flush=True)
-        if s == "demo":
-            demo(a.dense, out)
+        if s in ("demo", "demodev"):
+            demo(a.dense, out, dev=s == "demodev")
         else:
             sets = [x for x in {"dev": DEV, "blind": BLIND}[s]
                     if not only or x[0] in only or f"{x[0]}@{x[2]}" in only]

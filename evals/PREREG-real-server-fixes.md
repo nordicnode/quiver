@@ -166,3 +166,38 @@ the v2 blind run below is no longer fully blind for the demo sets, and is report
 v2 on dev (C@5/C@10): tmdb 46.3/57.4, spotify 30.0/57.5, taskbench 80.0/95.0 (main 82.5/95.0),
 ultratool 24.0/44.0 (main 26.0/46.0), apigen 75.0/81.5; demo tuned @3/5/8 68/88/96 (main
 68/84/96), heldout 75/90/100 (main 70/90/100). Frozen.
+
+## Grounding result and decision (2026-12-29)
+
+complete@5 / complete@10, keyword only; main → learned grounding v2 (raw: `evals/real-fixes/grounding-v2.json`).
+
+| Set | main | learned v2 | Δ |
+|---|---|---|---|
+| ToolBench 0–199 | 35.0 / 48.0 | 37.0 / 48.5 | +2.0 / +0.5 |
+| ToolBench 200–399 | 28.0 / 39.5 | 29.5 / 39.5 | +1.5 / 0 |
+| ToolLens | 9.0 / 15.0 | 10.0 / 16.0 | +1.0 / +1.0 |
+| ReverseChain | 5.5 / 6.0 | 5.5 / 7.0 | 0 / +1.0 |
+| T-Eval step (50) | 38.0 / 64.0 | 36.0 / 64.0 | −2.0 / 0 (one request) |
+| AutoTools music, API-Bank, AppBench | — | identical | 0 |
+| Demo blind @3/5/8 | 68/84/92 | 68/76/84 | 0 / −2 / −2 tasks |
+| Demo blind2 | 60/80/87 | 57/80/93 | −1 / 0 / +2 tasks |
+| Demo blind3 | 80/93/97 | 70/87/97 | −3 / −2 / 0 tasks |
+| Demo blind4 | 80/90/95 | 65/75/85 | −3 / −3 / −2 tasks |
+
+Rule (a) passes (ToolRet blind sum +2.5 / +2.5), (b) fails (T-Eval −2.0 at @5, a single request
+of 50), (c) fails (demo blind −2 to −3 tasks). **Decision: learned grounding ships opt-in
+(`QUIVER_GROUNDING=learned`); the hand patterns stay the default.** The demo fleet's schemas
+declare values for only 7 of their parameters, so there is almost nothing to learn from, while
+the patterns were written for the demo phrasing (times, `#channel`, `PR 87`).
+
+v3 (literal-named apps add to the word-learned app affinity instead of being used only when it is
+empty; root cause of the real-server `facebook/react` miss, where the learned app vocabulary
+counts "handle" as a filesystem word) is identical to v2 on every ToolRet set by construction
+(one server per ToolRet catalog) and on the demo dev and blind sets (run once more:
+68/76/84, 57/80/93, 70/87/97, 65/75/85).
+
+Tried on dev and dropped: a binomial-significance test for the learned app vocabulary (a word
+must be concentrated in a server beyond chance). It removes chance words on small catalogs
+(the real servers' filesystem vocabulary loses "handle", "one", "clearly"...) but was mixed on dev
+(ultratool −2.5/+2 with learned grounding; tmdb −1.9 and demo tuned −1/−3 tasks with the
+patterns), so it was never run blind.
