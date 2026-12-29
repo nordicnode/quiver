@@ -79,7 +79,11 @@ class Gateway:
                 fields=p.get("fields"),
                 max_items=p.get("max_items"),
             )
-        self.pool = UpstreamPool(config.servers, s.call_timeout_s)
+        self.pool = UpstreamPool(config.servers, s.call_timeout_s, heartbeat_s=s.heartbeat_s)
+        self.pool.on_change = self._upstream_changed
+        # Bumped whenever the catalog is rebuilt after startup (a server changed its tools,
+        # went down or came back), so the MCP layer can tell clients their tool list changed.
+        self.generation = 0
         self.findings: list[Finding] = []
         self.blocked: set[str] = set()
         self.allowances = [Allowance.parse(e) for e in s.allow_flagged]
@@ -171,6 +175,15 @@ class Gateway:
         t0 = time.perf_counter()
         self.retriever.build(list(self.catalog))
         log.info("indexed %d tools (%s) in %.2fs", len(self.catalog), self.retriever.mode, time.perf_counter() - t0)
+
+    async def _upstream_changed(self, up) -> None:
+        """An upstream's tools changed while serving: screen and check them again. A changed
+        definition is held (rug pull); a server that is down has no tools until it is back.
+        The loadout keeps its order, and names that are gone simply aren't listed for now."""
+        self.rebuild()
+        self._memo.clear()  # remembered results may no longer hold
+        self.generation += 1
+        log.info("catalog rebuilt after a change on %s: %d tools, %d held", up.name, len(self.catalog), len(self.held))
 
     def approve(self, names: list[str] | None = None) -> list[str]:
         """Approve the current definition of held tools (all of them when ``names`` is None)

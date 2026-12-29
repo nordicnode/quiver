@@ -97,6 +97,9 @@ class Settings:
     # Trust on first use: record each tool's definition the first time it is seen and hold the
     # tool out of every loadout if it later changes, until ``quiver approve``.
     pin_definitions: bool = True
+    # Each upstream is pinged this often; a failed or slow ping marks it down and Quiver
+    # reconnects with backoff (1 s doubling to 60 s).
+    heartbeat_s: float = 30.0
 
 
 @dataclass
@@ -158,6 +161,7 @@ def load_config(path: str | Path | None) -> Config:
         memo_ttl_s=float(s.get("memo_ttl_s", 60)),
         allow_flagged=[str(x) for x in (s.get("allow_flagged") or [])],
         pin_definitions=bool(s.get("pin_definitions", True)),
+        heartbeat_s=float(s.get("heartbeat_s", 30)),
     )
     if s.get("project"):
         settings.project = str(s["project"])
