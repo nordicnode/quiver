@@ -67,7 +67,7 @@ class CallOutcome:
 
 
 class Gateway:
-    def __init__(self, config: Config, usage: UsageStore | None = None, pool=None) -> None:
+    def __init__(self, config: Config, usage: UsageStore | None = None, pool=None, supervise: bool = True) -> None:
         self.config = config
         s = config.settings
         self.catalog = Catalog()
@@ -84,9 +84,11 @@ class Gateway:
                 max_items=p.get("max_items"),
             )
         # ``pool`` replaces the live connections (quiver.snapshot.SnapshotPool for one-shot CLI
-        # searches); a live pool also keeps the on-disk catalog snapshot current.
+        # searches); a live pool also keeps the on-disk catalog snapshot current. One-shot CLI
+        # commands pass ``supervise=False``: connect once, no heartbeat or reconnect loop.
         self.live = pool is None
-        self.pool = pool or UpstreamPool(config.servers, s.call_timeout_s, heartbeat_s=s.heartbeat_s)
+        self.pool = pool or UpstreamPool(config.servers, s.call_timeout_s, heartbeat_s=s.heartbeat_s,
+                                         supervise=supervise)
         self.pool.on_change = self._upstream_changed
         # Bumped whenever the catalog is rebuilt after startup (a server changed its tools,
         # went down or came back), so the MCP layer can tell clients their tool list changed.

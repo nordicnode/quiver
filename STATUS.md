@@ -2,6 +2,18 @@
 
 Living report, updated as work lands. Newest first.
 
+## 2026-12-29: one-shot commands don't supervise
+
+**Done**
+- `UpstreamPool(..., supervise=False)`: connects to each upstream once, reads its tools and holds
+  the connection until the pool closes, with no heartbeat task, no `subscriptions/listen`
+  listener and no reconnect loop. `supervise=True` (the default) is unchanged for `quiver serve`.
+- `quiver search` (through `SnapshotPool`), `quiver status`, `quiver approve` and
+  `quiver expand` construct their pools with `supervise=False`; tool lists, status/health
+  output, snapshot writes and clean shutdown on exit are unchanged. Error messages from an
+  unsupervised pool no longer promise a reconnect.
+- Tests: 271 pass (7 new), `ruff check src tests scripts` clean.
+
 ## 2026-12-29: snapshot-statefile (HANDOFF item 6)
 
 **Done**

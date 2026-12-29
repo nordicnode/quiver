@@ -68,6 +68,11 @@ Other gateway behaviour:
   Read-only means the server's `readOnlyHint` when it gives one, otherwise a read-verb check
   on the name. Any other call clears the session's memo; errors are never stored.
 - **Loop guard.** The model is told when it repeats an identical call or hammers one tool.
+- **Upstream supervision.** `quiver serve` supervises each upstream connection: a heartbeat
+  probe notices a server that died, a `subscriptions/listen` (or handshake-era notification)
+  listener refetches tools when they change, and a dead server is reconnected with backoff.
+  One-shot CLI commands (`search`, `status`, `approve`, `expand`) connect once without the
+  supervisor and close on exit, since they only need the current tool lists and status.
 - **Safety screen.** Two layers against tool poisoning:
   - *The model sees a rebuilt view, not the upstream's text.* Hidden code points (zero-width
     characters, bidi controls, Unicode tag characters) are removed, text is NFKC-normalised,

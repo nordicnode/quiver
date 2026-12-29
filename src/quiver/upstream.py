@@ -1,10 +1,12 @@
 """Connections to the real (upstream) MCP servers behind the gateway.
 
-Each upstream is supervised: a connection is "healthy" only while it answers (heartbeat
-pings, and calls that come back), a dead connection is dropped and reopened with exponential
-backoff, and a server's ``tools/list_changed`` (handshake-era notification or a
+By default each upstream is supervised: a connection is "healthy" only while it answers
+(heartbeat pings, and calls that come back), a dead connection is dropped and reopened with
+exponential backoff, and a server's ``tools/list_changed`` (handshake-era notification or a
 ``subscriptions/listen`` event) makes the pool fetch the tool list again and tell the gateway,
-which re-screens and re-checks every definition against its approval.
+which re-screens and re-checks every definition against its approval. One-shot CLI commands
+use ``supervise=False``: the pool connects once and holds the connections until it closes,
+with no heartbeat, change listener or reconnect loop.
 """
 
 from __future__ import annotations
@@ -168,12 +170,17 @@ CONNECTION_LOST = (ConnectionClosedError, anyio.ClosedResourceError, anyio.Broke
 
 
 class UpstreamPool:
-    """Connects every upstream in parallel and keeps each connection alive.
+    """Connects every upstream in parallel and, when ``supervise`` is true, keeps each
+    connection alive.
 
     Each upstream gets an owner task that enters its client, holds the connection while it
     is healthy, and reconnects with backoff when it is not. That keeps each client's cancel
     scopes inside one task (which anyio requires) while a slow or dead server never delays
     the others. Calls are made from any task; only connect and disconnect happen in the owner.
+
+    With ``supervise=False`` (one-shot CLI commands) the owner connects once, lists the
+    tools and holds the connection until the pool closes: no heartbeat, no change listener
+    and no reconnect loop.
 
     ``on_change(upstream)`` (async, optional) runs whenever the set of tools the pool serves
     changes: a server came up or went down, or a refresh after ``list_changed`` found
@@ -189,6 +196,7 @@ class UpstreamPool:
         ping_timeout_s: float = 10.0,
         backoff_base_s: float = 1.0,
         backoff_max_s: float = 60.0,
+        supervise: bool = True,
     ) -> None:
         self.upstreams = {c.name: Upstream(c) for c in configs if c.enabled}
         self.call_timeout_s = call_timeout_s
@@ -197,6 +205,7 @@ class UpstreamPool:
         self.ping_timeout_s = ping_timeout_s
         self.backoff_base_s = backoff_base_s
         self.backoff_max_s = backoff_max_s
+        self.supervise = supervise
         self.on_change: Callable[[Upstream], Awaitable[None]] | None = None
         self._tg = None
         self._stop = anyio.Event()
@@ -253,12 +262,15 @@ class UpstreamPool:
                         log.info("upstream %s reconnected (%d tools)", up.name, len(up.tools))
                     if up.connects > 1 or old != _fingerprints(up.tools):
                         await self._changed(up)
-                    async with anyio.create_task_group() as tg:
-                        tg.start_soon(self._heartbeat, up, client)
-                        tg.start_soon(self._listen, up, client, changes_in)
-                        tg.start_soon(self._apply_changes, up, client, changes_out)
-                        await lost.wait()
-                        tg.cancel_scope.cancel()
+                    if self.supervise:
+                        async with anyio.create_task_group() as tg:
+                            tg.start_soon(self._heartbeat, up, client)
+                            tg.start_soon(self._listen, up, client, changes_in)
+                            tg.start_soon(self._apply_changes, up, client, changes_out)
+                            await lost.wait()
+                            tg.cancel_scope.cancel()
+                    else:
+                        await self._stop.wait()  # one-shot: hold the connection until exit
             except Exception as e:  # one broken server must not take the gateway down
                 if up.error is None or up.state != "down":
                     up.error = describe_failure(e, up.stderr)
@@ -271,6 +283,8 @@ class UpstreamPool:
                 break
             up.state = "down"
             up.error = up.error or "connection closed"
+            if not self.supervise:
+                break
             log.warning("upstream %s is down (%s); reconnecting in %.1fs", up.name, up.error, delay)
             if was_serving:
                 await self._changed(up)  # its tools leave the catalog until it is back
@@ -369,7 +383,7 @@ class UpstreamPool:
         client = up.client if up else None
         if up is None or client is None:
             reason = (up.error or up.state) if up else "unknown server"
-            extra = " Quiver is reconnecting to it." if up and up.state == "down" else ""
+            extra = " Quiver is reconnecting to it." if self.supervise and up and up.state == "down" else ""
             return {"content": [{"type": "text", "text": f"Server {server!r} is unavailable: {reason}.{extra}"}],
                     "isError": True}
         try:
@@ -377,9 +391,10 @@ class UpstreamPool:
                 res = await client.call_tool(tool, arguments)
         except CONNECTION_LOST as e:
             up.mark_lost(f"{type(e).__name__}: {e}")
+            check = "Quiver is reconnecting; check" if self.supervise else "Check"
             return {"content": [{"type": "text", "text": (
                 f"Server {server!r} lost its connection during this call, so it may or may not have run. "
-                "Quiver is reconnecting; check the outcome before retrying anything that changes state.")}],
+                f"{check} the outcome before retrying anything that changes state.")}],
                 "isError": True}
         return res.model_dump(by_alias=True, exclude_none=True)
 

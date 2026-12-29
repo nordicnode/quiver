@@ -148,3 +148,24 @@ def test_bugs_still_raise(monkeypatch):
     monkeypatch.setattr(cli, "cmd_status", boom)
     with pytest.raises(RuntimeError):
         cli.main(["status"])
+
+
+@pytest.mark.parametrize("argv", [["status"], ["approve"], ["expand", "--use-default-endpoint"]])
+def test_one_shot_cli_commands_do_not_supervise(argv, tmp_path, monkeypatch):
+    from quiver import cli, gateway
+
+    monkeypatch.setenv("QUIVER_HOME", str(tmp_path))
+    seen = {}
+
+    class Stop(Exception):
+        pass
+
+    class FakeGateway:
+        def __init__(self, config, *a, **kw):
+            seen.update(kw)
+            raise Stop
+
+    monkeypatch.setattr(gateway, "Gateway", FakeGateway)
+    with pytest.raises(Stop):
+        cli.main(argv)
+    assert seen.get("supervise") is False
