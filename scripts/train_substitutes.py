@@ -23,9 +23,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from quiver.catalog import ToolRecord  # noqa: E402
-from quiver.retrieval.bm25 import BM25Index  # noqa: E402
-from quiver.substitutes import TextVectors, isotonic  # noqa: E402
+from quiver.catalog import ToolRecord
+from quiver.retrieval.bm25 import BM25Index
+from quiver.substitutes import TextVectors, isotonic
 
 
 def tool(text: str, key: str) -> ToolRecord:
@@ -41,7 +41,8 @@ def main() -> None:
     ap.add_argument("--out", default=str(ROOT / "src" / "quiver" / "data" / "coneed.json"))
     ap.add_argument("--bins", type=int, default=20)
     a = ap.parse_args()
-    rows = [json.loads(line) for line in open(a.data, encoding="utf-8")]
+    with open(a.data, encoding="utf-8") as f:
+        rows = [json.loads(line) for line in f]
     rows = [r for r in rows if r["split"] == "train"]
     pool: dict[str, str] = {}
     for r in rows:
