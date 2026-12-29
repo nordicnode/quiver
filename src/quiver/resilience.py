@@ -485,9 +485,16 @@ class Upstream:
                     raise UpstreamError("network", f"{type(e).__name__}: {e}") from e
                 try:
                     if raw.status >= 400:
-                        raise classify(raw.status, raw.headers, await _read_body(raw), self.name)
+                        try:
+                            body = await _read_body(raw, idle_s=cfg.idle_s)
+                        except TimeoutError:
+                            body = None  # the status says enough
+                        raise classify(raw.status, raw.headers, body, self.name)
                     if "text/event-stream" not in raw.headers.get("content-type", "text/event-stream"):
-                        text = await _read_body(raw, as_text=True)  # the upstream ignored stream: true
+                        try:  # the upstream ignored stream: true
+                            text = await _read_body(raw, as_text=True, idle_s=cfg.idle_s)
+                        except TimeoutError as e:
+                            raise UpstreamError("timeout", f"no next chunk within {cfg.idle_s}s") from e
                         try:
                             result = json.loads(text)
                         except ValueError as e:
@@ -555,12 +562,18 @@ async def _maybe_await(v):
         await v
 
 
-async def _read_body(raw: RawResponse, limit: int = 1 << 20, as_text: bool = False) -> Any:
+async def _read_body(raw: RawResponse, limit: int = 1 << 20, as_text: bool = False,
+                     idle_s: float | None = None) -> Any:
+    """A whole (non-streamed) response body, up to ``limit`` bytes. Raises TimeoutError when
+    no chunk arrives for ``idle_s`` seconds, like the stream path, rather than waiting for the
+    attempt's total timeout."""
     buf = b""
+    it = raw.chunks.__aiter__()
     try:
-        async for c in raw.chunks:
-            buf += c
-            if len(buf) > limit:
+        while len(buf) <= limit:
+            try:
+                buf += await asyncio.wait_for(anext(it), idle_s)
+            except StopAsyncIteration:
                 break
     except UpstreamError:
         pass

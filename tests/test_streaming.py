@@ -701,3 +701,76 @@ async def test_malformed_json_is_a_400_in_the_clients_format():
     assert status == 400 and json.loads(body)["error"]["type"] == "invalid_request_error"
     status, body = await asgi_request(app, "/v1/messages", b"[1, 2]", [JSON_CT, LOCAL])
     assert status == 400 and json.loads(body)["type"] == "error"
+
+
+# ---------------------------------------------------------------- nothing waits forever (#20)
+
+
+async def test_pump_ends_when_run_is_cancelled_from_inside():
+    from quiver.proxy import StreamAborted, _pump
+
+    async def run(emit):
+        await emit("event: a\n\n")
+        raise asyncio.CancelledError()  # e.g. a stray cancel from an inner cancel scope
+
+    it = _pump(run)
+    assert await anext(it) == "event: a\n\n"
+    try:
+        await asyncio.wait_for(anext(it), WAIT)
+    except StreamAborted:
+        pass
+    else:
+        raise AssertionError("expected StreamAborted")
+
+
+async def test_app_maps_an_aborted_stream_before_output_to_an_http_error():
+    p = proxy(StreamHttp())
+
+    async def run(*a, **k):
+        raise asyncio.CancelledError()
+
+    p._stream = run
+    status, _, raw = await asgi_post(build_app(p), "/v1/messages",
+                                     {"stream": True, "messages": [{"role": "user", "content": "x"}]})
+    assert status == 502 and json.loads(raw)["type"] == "error"
+
+
+async def test_error_body_that_stalls_is_cut_at_the_idle_timeout():
+    gate = asyncio.Event()  # never set: the error body never finishes
+
+    async def http(url, payload, headers, connect_s):
+        async def body():
+            yield b'{"error": {"message": "over'
+            await gate.wait()
+
+        return RawResponse(500, {"content-type": "application/json"}, body(), _noop)
+
+    p = proxy(http, resilience=fast(max_attempts=1, idle_s=0.1, total_s=30))
+    start = asyncio.get_running_loop().time()
+    try:
+        await p.messages({"model": "m", "max_tokens": 5, "messages": [{"role": "user", "content": "x"}]})
+    except UpstreamError as e:
+        assert e.status == 500 and e.kind == "server"
+    else:
+        raise AssertionError("expected an UpstreamError")
+    assert asyncio.get_running_loop().time() - start < 1.0
+
+
+async def test_plain_json_answer_that_stalls_is_a_timeout_not_a_hang():
+    gate = asyncio.Event()
+
+    async def http(url, payload, headers, connect_s):
+        async def body():
+            yield b'{"id": "m", "content": ['
+            await gate.wait()
+
+        return RawResponse(200, {"content-type": "application/json"}, body(), _noop)
+
+    p = proxy(http, resilience=fast(max_attempts=1, idle_s=0.1, total_s=30))
+    try:
+        await asyncio.wait_for(p.messages({"model": "m", "max_tokens": 5,
+                                           "messages": [{"role": "user", "content": "x"}]}), WAIT)
+    except UpstreamError as e:
+        assert e.kind == "timeout"
+    else:
+        raise AssertionError("expected a timeout")

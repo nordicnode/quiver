@@ -1278,6 +1278,10 @@ class _PinnedLive(_Live):
 _END = object()
 
 
+class StreamAborted(Exception):
+    """A streamed response's task was cancelled by something other than the client leaving."""
+
+
 async def _pump(run: Callable[[Callable[[str], Awaitable[None]]], Awaitable[None]]) -> AsyncIterator[str]:
     """Run ``run(emit)`` in a task and yield what it emits, as it emits it. An exception from
     ``run`` is raised here; closing the iterator early (the client went away) cancels ``run``,
@@ -1288,10 +1292,15 @@ async def _pump(run: Callable[[Callable[[str], Awaitable[None]]], Awaitable[None
         queue.put_nowait(text)
 
     async def main() -> None:
+        # However run() ends, the consumer is told: otherwise it waits on the queue forever and
+        # the client's stream never closes.
         try:
             await run(emit)
         except Exception as e:
             queue.put_nowait(e)
+        except BaseException as e:  # cancelled from inside run (not by the consumer), or exiting
+            queue.put_nowait(e)
+            raise
         else:
             queue.put_nowait(_END)
 
@@ -1301,6 +1310,10 @@ async def _pump(run: Callable[[Callable[[str], Awaitable[None]]], Awaitable[None
             item = await queue.get()
             if item is _END:
                 return
+            if isinstance(item, asyncio.CancelledError):
+                # Not the consumer's own cancel (that ends this generator first): a failure
+                # inside the proxy, reported as one rather than cancelling the caller.
+                raise StreamAborted("the response was cancelled inside the proxy") from item
             if isinstance(item, BaseException):
                 raise item
             yield item
