@@ -183,8 +183,8 @@ Frozen weights at λ = 100 (59,750 candidate rows, 2,549 positives):
 **Defect checks on dev (frozen weights, learned path):**
 
 1. `"cancel tomorrow's standup."` on the demo fleet with example requests: learned ranks
-   `calendar__delete_event` first (score 0.0728) ahead of `calendar__list_events` (0.0464) and
-   `calendar__update_event` (0.0351); the loadout is `delete_event` then `list_events`
+   `calendar__delete_event` first (score 0.1269) ahead of `calendar__list_events` (0.0593) and
+   `calendar__update_event` (0.0463); the loadout is `delete_event` then `list_events`
    (prerequisite closure). Under rrf the loadout began `list_events, update_event,
    find_free_time, delete_event` — the time-entity bonus no longer beats the much stronger
    lexical match.
