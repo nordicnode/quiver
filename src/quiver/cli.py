@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -219,7 +220,9 @@ def main(argv: list[str] | None = None) -> None:
                    help="native: defer_loading + tool_reference (DeepSeek, Anthropic); pinned: fixed tool list, "
                         "found tools in the message stream, run through quiver_call (cache-safe anywhere); "
                         "inline: found tools appended to the list (breaks the prompt cache on each load)")
-    p.add_argument("--dense", default="snowflake/snowflake-arctic-embed-m", help="embedding model, or '' for BM25 only")
+    p.add_argument("--dense", default=os.environ.get("QUIVER_DENSE_MODEL") or "snowflake/snowflake-arctic-embed-m",
+                   help="embedding model or exported model directory (default: $QUIVER_DENSE_MODEL, else "
+                        "snowflake/snowflake-arctic-embed-m); '' for BM25 only")
     p.set_defaults(fn=cmd_proxy)
 
     p = sub.add_parser("init", help="write a starter quiver.yaml")

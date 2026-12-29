@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import os
 import random
 import re
 import sys
@@ -104,7 +105,8 @@ def main() -> None:
     ap.add_argument("--tasks", default="restgpt-tmdb,restgpt-spotify,taskbench-daily,ultratool")
     ap.add_argument("-k", default="5,10")
     ap.add_argument("--limit", type=int, default=300)
-    ap.add_argument("--dense", default="snowflake/snowflake-arctic-embed-m", help="'none' for keyword-only")
+    ap.add_argument("--dense", default=os.environ.get("QUIVER_DENSE_MODEL") or "snowflake/snowflake-arctic-embed-m",
+                    help="fastembed model or exported model directory; 'none' for keyword-only")
     ap.add_argument("--max-dense-tools", type=int, default=4000)
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--sparse", action="store_true", help="also run keyword + learned sparse")

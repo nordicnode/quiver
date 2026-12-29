@@ -51,6 +51,7 @@ variables below.
 | `QUIVER_LLM_BASE_URL`, `QUIVER_LLM_MODEL`, `QUIVER_LLM_API_KEY` | The model `quiver expand` uses to write example requests |
 | `QUIVER_UPSTREAM`, `QUIVER_OPENAI_UPSTREAM` | Default proxy upstreams, same as `--upstream` and `--openai-upstream` |
 | `QUIVER_UPSTREAM_KEY` | API key the proxy sends upstream; when unset, the client's own key is passed through |
+| `QUIVER_DENSE_MODEL` | Default embedding model when none is configured: a fastembed model name, or the folder of a model trained with `scripts/train_retriever.py` (see [TRAINING.md](TRAINING.md)) |
 
 ## Commands
 
@@ -77,7 +78,7 @@ ten fake servers, no setup needed).
 | `--host`, `--port` | `127.0.0.1`, `8787` | Where the proxy listens |
 | `-k` | `8` | Tools loaded per search |
 | `--core NAME ...` | none | Tools that are never held back |
-| `--dense MODEL` | `snowflake/snowflake-arctic-embed-m` | Embedding model, or `''` for keyword-only |
+| `--dense MODEL` | `$QUIVER_DENSE_MODEL`, else `snowflake/snowflake-arctic-embed-m` | Embedding model or trained-model folder, or `''` for keyword-only |
 | `--fallback URL` | none | Fallback Anthropic-format upstream (repeatable) |
 | `--openai-fallback URL` | none | Fallback OpenAI-format upstream (repeatable) |
 | `--max-concurrency N` | `0` (no limit) | Requests in flight per upstream; the rest wait in the proxy |
