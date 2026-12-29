@@ -21,7 +21,16 @@ from quiver.reducer import ReducePolicy, Reducer, ResultStore
 from quiver.retrieval.dense import DenseIndex, make_embedder
 from quiver.retrieval.hybrid import HybridRetriever
 from quiver.schema import slim
-from quiver.security import Finding, model_view, screen
+from quiver.security import (
+    Allowance,
+    ApprovalStore,
+    Finding,
+    definition,
+    definition_diff,
+    definition_fingerprint,
+    model_view,
+    screen,
+)
 from quiver.signals import is_read_only
 from quiver.upstream import UpstreamPool
 from quiver.usage import UsageStore
@@ -73,7 +82,10 @@ class Gateway:
         self.pool = UpstreamPool(config.servers, s.call_timeout_s)
         self.findings: list[Finding] = []
         self.blocked: set[str] = set()
-        self.allowed_flagged: set[str] = set(getattr(s, "allow_flagged", []) or [])
+        self.allowances = [Allowance.parse(e) for e in s.allow_flagged]
+        self.approvals = ApprovalStore(s.data_dir / "approvals.json") if s.pin_definitions else None
+        # Tools whose definition changed since it was approved: qualified name -> what changed.
+        self.held: dict[str, dict[str, Any]] = {}
         # The loadout is append-only and ordered: tools join at the end and never move, so a
         # client's prompt cache over the tool list stays valid as the loadout grows.
         self.loadout: list[str] = []
@@ -109,6 +121,8 @@ class Gateway:
         catalog = Catalog()
         findings: list[Finding] = []
         blocked: set[str] = set()
+        held: dict[str, dict[str, Any]] = {}
+        dirty = False
         records = self.pool.all_tools()
         names: dict[str, set[str]] = {}
         for r in records:
@@ -119,12 +133,34 @@ class Gateway:
             others = everything - names[rec.server]
             f = screen(rec, others)
             findings.extend(f)
-            if any(x.level == "high" for x in f) and rec.qualified not in self.allowed_flagged:
-                blocked.add(rec.qualified)
-                log.warning("blocked %s: %s", rec.qualified, "; ".join(x.reason for x in f if x.level == "high"))
-                continue
+            allow = next((a for a in self.allowances if a.covers(rec)), None)
+            if any(x.level == "high" for x in f):
+                if allow is None:
+                    blocked.add(rec.qualified)
+                    log.warning("blocked %s: %s", rec.qualified, "; ".join(x.reason for x in f if x.level == "high"))
+                    continue
+                log.warning("allowed despite findings (allow_flagged %s): %s", allow.name, rec.qualified)
+            if self.approvals is not None:
+                state, entry = self.approvals.check(rec)
+                if state == "new" or (state == "changed" and allow is not None and allow.fingerprint):
+                    # First sight (trust on first use), or the config names this exact definition.
+                    self.approvals.approve(rec, "first use" if state == "new" else "allow_flagged")
+                    dirty = True
+                elif state == "changed":
+                    assert entry is not None
+                    diff = definition_diff(entry["definition"], definition(rec))
+                    held[rec.qualified] = {"server": rec.server, "tool": rec.name, "changes": diff,
+                                           "approved_fingerprint": entry["fingerprint"][:16],
+                                           "fingerprint": definition_fingerprint(rec)[:16]}
+                    findings.append(Finding(rec.qualified, "high", "definition changed since it was approved "
+                                            f"({', '.join(diff) or 'details'}); run quiver approve"))
+                    log.warning("held %s: its definition changed since it was approved (%s)",
+                                rec.qualified, ", ".join(diff))
+                    continue
             catalog.add(model_view(rec, others))
-        self.catalog, self.findings, self.blocked = catalog, findings, blocked
+        if dirty and self.approvals is not None:
+            self.approvals.save()
+        self.catalog, self.findings, self.blocked, self.held = catalog, findings, blocked, held
         self.planner.catalog = self.catalog
         from quiver.expand import Expander
 
@@ -135,6 +171,23 @@ class Gateway:
         t0 = time.perf_counter()
         self.retriever.build(list(self.catalog))
         log.info("indexed %d tools (%s) in %.2fs", len(self.catalog), self.retriever.mode, time.perf_counter() - t0)
+
+    def approve(self, names: list[str] | None = None) -> list[str]:
+        """Approve the current definition of held tools (all of them when ``names`` is None)
+        and rebuild. Returns the qualified names approved."""
+        if self.approvals is None:
+            return []
+        want = None if names is None else set(names)
+        done = []
+        for rec in self.pool.all_tools():
+            q = rec.qualified
+            if q in self.held and (want is None or want & {q, f"{rec.server}.{rec.name}", f"{rec.server}/{rec.name}"}):
+                self.approvals.approve(rec, "user")
+                done.append(q)
+        if done:
+            self.approvals.save()
+            self.rebuild()
+        return done
 
     # ---------- discovery ----------
     def describe(self, rec: ToolRecord, full_schema: bool = True) -> dict[str, Any]:
@@ -283,6 +336,10 @@ class Gateway:
         """The model called a tool that doesn't exist. Find what it meant and load it."""
         if name in self.blocked:
             msg = f"Tool {name!r} is blocked: its description failed the safety screen."
+            return CallOutcome({"content": [{"type": "text", "text": msg}], "isError": True}, name, 0, 0, 0)
+        if name in self.held:
+            msg = (f"Tool {name!r} is on hold: its definition changed since it was approved. "
+                   "The user can review the change with `quiver status` and allow it with `quiver approve`.")
             return CallOutcome({"content": [{"type": "text", "text": msg}], "isError": True}, name, 0, 0, 0)
         guess = name.replace("__", " ").replace("_", " ").replace("-", " ")
         if arguments:

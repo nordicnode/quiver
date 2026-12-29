@@ -83,6 +83,16 @@ Other gateway behaviour:
     server's tool. A HIGH finding blocks the tool until you allow it (`allow_flagged`);
     `quiver status` lists every finding and where it is. On the 13,862 ToolBench tool
     definitions the screen blocks 2 (both name a JSON path like `.member/id`).
+  - *Definitions are pinned (trust on first use).* The first definition seen of each tool is
+    recorded in `approvals.json` in the data directory (description, title, annotations,
+    input and output schemas). If a server later serves a different definition, at startup
+    or mid-session, the tool is held out of every loadout and `quiver status` shows what
+    changed (text, added/removed/changed schema nodes, annotation flips such as
+    `readOnlyHint`). `quiver approve <tool>` accepts the new definition.
+    `pin_definitions: false` turns this off.
+  - `allow_flagged: [server__tool@<fingerprint prefix>]` allows a tool despite a HIGH
+    finding. With the `@` part (shown by `quiver status`) the allowance covers only that
+    exact definition; without it, any version passes the screen (but changes are still held).
   - Detectors reduce risk; they are not a guarantee. An instruction written as an ordinary
     sentence carries no structural signal. `security.register_detector` takes a learned
     classifier if you want one.

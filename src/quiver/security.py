@@ -29,10 +29,15 @@ them. A learned classifier can be plugged in with :func:`register_detector`.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import json
+import os
 import re
+import time
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from quiver.catalog import ToolRecord
@@ -341,3 +346,112 @@ def _copy_nodes(schema: dict[str, Any]) -> dict[str, Any]:
     import copy
 
     return copy.deepcopy(schema)
+
+
+# ---------------------------------------------------------------- approvals (rug-pull pinning)
+
+def definition(rec: ToolRecord) -> dict[str, Any]:
+    """Everything a model can read about a tool, in one canonical object."""
+    return {"description": rec.description or "", "title": rec.title, "annotations": rec.annotations or {},
+            "input_schema": rec.input_schema or {}, "output_schema": rec.output_schema}
+
+
+def definition_fingerprint(rec: ToolRecord) -> str:
+    blob = json.dumps(definition(rec), sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def definition_diff(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    """What changed between two approved/served definitions, for a person to review."""
+    out: dict[str, Any] = {}
+    for k in ("description", "title"):
+        if before.get(k) != after.get(k):
+            out[k] = {"before": before.get(k), "after": after.get(k)}
+    old_p = dict(iter_nodes(before.get("input_schema") or {}))
+    new_p = dict(iter_nodes(after.get("input_schema") or {}))
+    added = sorted(".".join(p) for p in new_p.keys() - old_p.keys())
+    removed = sorted(".".join(p) for p in old_p.keys() - new_p.keys())
+
+    def own(node: dict[str, Any]) -> dict[str, Any]:  # a node without its subschemas
+        return {k: v for k, v in node.items() if k not in ("properties", "items", "$defs", "definitions",
+                                                            "patternProperties", "allOf", "anyOf", "oneOf")}
+
+    changed = sorted(".".join(p) or "(root)" for p in old_p.keys() & new_p.keys() if own(old_p[p]) != own(new_p[p]))
+    if added:
+        out["schema_added"] = added
+    if removed:
+        out["schema_removed"] = removed
+    if changed:
+        out["schema_changed"] = changed
+    a0, a1 = before.get("annotations") or {}, after.get("annotations") or {}
+    ann = {k: [a0.get(k), a1.get(k)] for k in sorted(a0.keys() | a1.keys()) if a0.get(k) != a1.get(k)}
+    if ann:
+        out["annotations"] = ann
+    if before.get("output_schema") != after.get("output_schema"):
+        out["output_schema_changed"] = True
+    return out
+
+
+class ApprovalStore:
+    """Trust on first use, like SSH known_hosts: the first definition seen of each tool (on
+    each configured server) is recorded; a later different definition is held until someone
+    approves it. Kept on disk so a change between restarts is caught too."""
+
+    def __init__(self, path: Path | None) -> None:
+        self.path = path
+        self.tools: dict[str, dict[str, dict[str, Any]]] = {}
+        if path and path.exists():
+            try:
+                self.tools = json.loads(path.read_text()).get("tools", {})
+            except (OSError, ValueError) as e:
+                raise ValueError(f"cannot read tool approvals at {path}: {e}; fix or delete the file") from e
+
+    def get(self, server: str, tool: str) -> dict[str, Any] | None:
+        return self.tools.get(server, {}).get(tool)
+
+    def check(self, rec: ToolRecord) -> tuple[str, dict[str, Any] | None]:
+        """("new" | "same" | "changed", the approved entry)."""
+        entry = self.get(rec.server, rec.name)
+        if entry is None:
+            return "new", None
+        return ("same" if entry["fingerprint"] == definition_fingerprint(rec) else "changed"), entry
+
+    def approve(self, rec: ToolRecord, how: str) -> None:
+        self.tools.setdefault(rec.server, {})[rec.name] = {
+            "fingerprint": definition_fingerprint(rec), "definition": definition(rec),
+            "approved": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "how": how,
+        }
+
+    def save(self) -> None:
+        if not self.path:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"version": 1, "tools": self.tools}, f, indent=1, sort_keys=True, default=str)
+        os.replace(tmp, self.path)
+
+
+@dataclass
+class Allowance:
+    """One ``allow_flagged`` entry: a tool name, optionally pinned to a definition
+    fingerprint (``name@<hex prefix>``, at least 8 characters)."""
+
+    name: str
+    fingerprint: str | None = None
+
+    @classmethod
+    def parse(cls, entry: str) -> Allowance:
+        name, _, fp = str(entry).strip().partition("@")
+        fp = fp.strip().lower()
+        if fp and (len(fp) < 8 or not all(c in "0123456789abcdef" for c in fp)):
+            raise ValueError(f"allow_flagged entry {entry!r}: the part after @ must be 8+ hex characters "
+                             "of the tool's fingerprint (quiver status shows it)")
+        return cls(name.strip(), fp or None)
+
+    def covers(self, rec: ToolRecord) -> bool:
+        names = {rec.qualified, f"{rec.server}.{rec.name}", f"{rec.server}/{rec.name}"}
+        if self.name not in names:
+            return False
+        return self.fingerprint is None or definition_fingerprint(rec).startswith(self.fingerprint)

@@ -17,6 +17,9 @@ settings:
   dense: { backend: fastembed, model: snowflake/snowflake-arctic-embed-m }   # or backend: none
   result_budget_chars: 12000
   memo_ttl_s: 60         # repeat read-only calls within 60 s answered from memory (0: off)
+  allow_flagged: [util__fmt@3f2a9c01]   # tools to allow despite a HIGH safety finding; pin a
+                                        # definition with @<fingerprint prefix> (quiver status)
+  pin_definitions: true  # hold a tool whose definition changed since first seen (quiver approve)
   policies:
     github__list_issues: { fields: [number, title, state, user.login], max_items: 30 }
 ```
@@ -88,6 +91,12 @@ class Settings:
     # Identical read-only calls within this many seconds in one session are answered from
     # memory instead of the upstream (0 turns it off). Any other call clears the memory.
     memo_ttl_s: float = 60.0
+    # Tools allowed despite a HIGH safety finding: "server__tool", or "server__tool@<hex>" to
+    # allow only the definition with that fingerprint (a changed definition is blocked again).
+    allow_flagged: list[str] = field(default_factory=list)
+    # Trust on first use: record each tool's definition the first time it is seen and hold the
+    # tool out of every loadout if it later changes, until ``quiver approve``.
+    pin_definitions: bool = True
 
 
 @dataclass
@@ -143,6 +152,8 @@ def load_config(path: str | Path | None) -> Config:
         call_timeout_s=float(s.get("call_timeout_s", 120)),
         warm_start=int(s.get("warm_start", 5)),
         memo_ttl_s=float(s.get("memo_ttl_s", 60)),
+        allow_flagged=[str(x) for x in (s.get("allow_flagged") or [])],
+        pin_definitions=bool(s.get("pin_definitions", True)),
     )
     if s.get("project"):
         settings.project = str(s["project"])
