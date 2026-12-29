@@ -404,8 +404,11 @@ class Gateway:
 
 
 def _missing_required(rec: ToolRecord, args: dict[str, Any]) -> list[str]:
+    """Required parameters the call leaves out. Only presence is checked: "" or null can be a
+    legitimate value (an empty query, a nullable field), and judging values is the schema's
+    and the upstream's job."""
     req = (rec.input_schema or {}).get("required") or []
-    return [p for p in req if p not in args or args[p] in (None, "")]
+    return [p for p in req if isinstance(p, str) and p not in args]
 
 
 def _shape(schema: dict[str, Any], depth: int = 0) -> Any:

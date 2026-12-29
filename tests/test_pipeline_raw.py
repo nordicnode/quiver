@@ -25,3 +25,16 @@ async def test_reference_reaches_an_item_the_reducer_cut(tmp_path):
                                                    {"tool": "cal__delete_event", "arguments": {"id": "$1.150.event_id"}}])
             assert report[-1]["ok"], report
             assert fake.calls[-1] == ("delete_event", {"id": "evt_0150"})
+
+
+async def test_empty_and_null_required_values_reach_the_upstream(tmp_path):
+    """#25: presence is what "required" means; "" and null are values."""
+    fake = FakeServer("s", [{"name": "search", "description": "Search notes.", "inputSchema": {
+        "type": "object", "properties": {"query": {"type": "string"}, "tag": {"type": ["string", "null"]}},
+        "required": ["query", "tag"]}}])
+    cfg = Config(servers=[fake.config()], settings=Settings(data_dir=tmp_path, warm_start=0))
+    async with Gateway(cfg, usage=UsageStore()) as gw:
+        out = await gw.call("s__search", {"query": "", "tag": None})
+        assert not out.result.get("isError") and fake.calls == [("search", {"query": "", "tag": None})]
+        out = await gw.call("s__search", {"query": "x"})
+        assert out.result["isError"] and "needs tag" in out.result["content"][0]["text"]
