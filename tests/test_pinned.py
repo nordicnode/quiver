@@ -285,3 +285,27 @@ def test_ledger_is_bounded_by_size_as_well_as_entries():
     assert ledger.get("k19") is not None and ledger.get("k0") is None  # the oldest went first
     ledger.put("k19", Turn([], {"role": "assistant", "content": "ok"}))  # replacing frees its size
     assert ledger.bytes < 40_000
+
+
+def test_validate_survives_unresolvable_ref():
+    """#6: a $ref that points nowhere made validate() raise, so every quiver_call of that tool
+    failed the whole request with a 502. Such a schema is unusable: the call goes through."""
+    from quiver.pinned import validate
+
+    schema = {"type": "object", "properties": {"a": {"$ref": "#/$defs/missing"}}, "required": ["a"]}
+    assert validate(schema, {"a": 1}) == []
+    assert validate(schema, {}) == ["'a' is a required property"]  # what does not touch the $ref still counts
+
+
+def test_validate_never_fetches_a_remote_ref(monkeypatch):
+    import urllib.request
+
+    from quiver.pinned import validate
+
+    def no_network(*a, **k):
+        raise AssertionError("validate() tried to fetch a remote $ref")
+
+    monkeypatch.setattr(urllib.request, "urlopen", no_network)
+    schema = {"type": "object", "properties": {"a": {"$ref": "https://schemas.example/a.json"}}}
+    assert validate(schema, {"a": 1}) == []
+    assert validate({"type": "object", "required": ["b"]}, {}) == ["'b' is a required property"]

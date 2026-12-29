@@ -33,9 +33,12 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 SEARCH_TOOL = "quiver_search_tools"
 CALL_TOOL = "quiver_call"
@@ -411,8 +414,25 @@ def chain(prev: str, part: str) -> str:
 
 # ---------------------------------------------------------------- argument validation
 
+_UNUSABLE_LOGGED: set[str] = set()
+
+
+def _offline_registry() -> Any:
+    """An empty ``referencing`` registry with no retrieval: a ``$ref`` is resolved only inside
+    the schema itself. jsonschema otherwise fetches remote ``$ref`` URLs, which a tool schema
+    must never make the proxy do. None with a jsonschema too old to take a registry."""
+    try:
+        import referencing
+    except ImportError:  # pragma: no cover - jsonschema >= 4.18 depends on it
+        return None
+    return referencing.Registry()
+
+
 def validate(schema: dict[str, Any], args: Any, limit: int = 4) -> list[str]:
-    """Problems with ``args`` against a JSON Schema, in plain words; [] when they fit."""
+    """Problems with ``args`` against a JSON Schema, in plain words; [] when they fit.
+
+    A schema that cannot be used (malformed, or a ``$ref`` that does not resolve inside it) is
+    the tool's problem, not the model's: the call is let through, and the schema is logged once."""
     if not isinstance(args, dict):
         return ["arguments must be a JSON object"]
     try:
@@ -420,12 +440,23 @@ def validate(schema: dict[str, Any], args: Any, limit: int = 4) -> list[str]:
     except ImportError:  # pragma: no cover - jsonschema ships with the MCP SDK
         req = (schema or {}).get("required") or []
         return [f"'{p}' is a required property" for p in req if p not in args]
+    schema = schema or {}
     try:
-        cls = jsonschema.validators.validator_for(schema or {})
-        cls.check_schema(schema or {})
+        cls = jsonschema.validators.validator_for(schema)
+        cls.check_schema(schema)
     except jsonschema.SchemaError:
-        return []  # a malformed schema is the tool's problem, not the model's: let it through
-    errs = sorted(cls(schema or {}).iter_errors(args), key=lambda e: list(e.absolute_path))
+        return []
+    registry = _offline_registry()
+    validator = cls(schema, registry=registry) if registry is not None else cls(schema)
+    try:
+        errs = sorted(validator.iter_errors(args), key=lambda e: list(e.absolute_path))
+    except Exception as e:  # an unresolvable $ref (referencing.Unresolvable and jsonschema's wrapper)
+        key = hashlib.sha256(dumps(schema).encode()).hexdigest()
+        if key not in _UNUSABLE_LOGGED and len(_UNUSABLE_LOGGED) < 10_000:
+            _UNUSABLE_LOGGED.add(key)
+            log.warning("a tool's input schema cannot be used to check arguments (%s); its calls go through "
+                        "unchecked", e)
+        return []
     out = []
     for e in errs[:limit]:
         where = "/".join(str(p) for p in e.absolute_path)
