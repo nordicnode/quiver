@@ -68,9 +68,24 @@ Other gateway behaviour:
   Read-only means the server's `readOnlyHint` when it gives one, otherwise a read-verb check
   on the name. Any other call clears the session's memo; errors are never stored.
 - **Loop guard.** The model is told when it repeats an identical call or hammers one tool.
-- **Safety screen.** Tool descriptions are checked for prompt-injection patterns ("ignore
-  previous instructions", hidden `<IMPORTANT>` blocks, reading `~/.ssh`). High-risk tools are
-  blocked; `quiver status` lists the findings.
+- **Safety screen.** Two layers against tool poisoning:
+  - *The model sees a rebuilt view, not the upstream's text.* Hidden code points (zero-width
+    characters, bidi controls, Unicode tag characters) are removed, text is NFKC-normalised,
+    and every description (the tool's and each schema node's) is cut before the first
+    sentence carrying a risk signal. Search answers, tool lists and error hints only ever
+    contain this view; the same view is what gets indexed and sent to `quiver expand`.
+  - *Detection is a secondary risk signal.* Every string of the definition is screened:
+    description, title, annotations, and every node of the input and output schemas
+    (nested descriptions, titles, defaults, enums, examples, property names). The signals
+    are structural: hidden characters (and any ASCII smuggled in tag characters, decoded),
+    markup elements no renderer knows (`<IMPORTANT>`, `<system ...>`), paths into a home
+    directory or dotfile, prose where a value belongs, a description naming another
+    server's tool. A HIGH finding blocks the tool until you allow it (`allow_flagged`);
+    `quiver status` lists every finding and where it is. On the 13,862 ToolBench tool
+    definitions the screen blocks 2 (both name a JSON path like `.member/id`).
+  - Detectors reduce risk; they are not a guarantee. An instruction written as an ordinary
+    sentence carries no structural signal. `security.register_detector` takes a learned
+    classifier if you want one.
 
 ## The model proxy (`quiver proxy`)
 

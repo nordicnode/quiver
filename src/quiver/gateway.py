@@ -21,7 +21,7 @@ from quiver.reducer import ReducePolicy, Reducer, ResultStore
 from quiver.retrieval.dense import DenseIndex, make_embedder
 from quiver.retrieval.hybrid import HybridRetriever
 from quiver.schema import slim
-from quiver.security import Finding, screen
+from quiver.security import Finding, model_view, screen
 from quiver.signals import is_read_only
 from quiver.upstream import UpstreamPool
 from quiver.usage import UsageStore
@@ -103,16 +103,28 @@ class Gateway:
         await self.pool.__aexit__(*exc)
 
     def rebuild(self) -> None:
-        self.catalog = Catalog()
-        self.findings, self.blocked = [], set()
-        for rec in self.pool.all_tools():
-            f = screen(rec)
-            self.findings.extend(f)
+        """Screen every upstream tool and index what passes. The catalog holds each tool's
+        sanitised model view (``security.model_view``), so nothing the gateway shows a model,
+        in tool lists, search answers or error hints, is unscreened upstream text."""
+        catalog = Catalog()
+        findings: list[Finding] = []
+        blocked: set[str] = set()
+        records = self.pool.all_tools()
+        names: dict[str, set[str]] = {}
+        for r in records:
+            names.setdefault(r.server, set()).update((r.qualified, r.name))
+        everything = frozenset().union(*names.values()) if names else frozenset()
+        for rec in records:
+            # Other servers' tool names (a name this server shares is its own, not a reference).
+            others = everything - names[rec.server]
+            f = screen(rec, others)
+            findings.extend(f)
             if any(x.level == "high" for x in f) and rec.qualified not in self.allowed_flagged:
-                self.blocked.add(rec.qualified)
-                log.warning("blocked %s: %s", rec.qualified, "; ".join(x.reason for x in f))
+                blocked.add(rec.qualified)
+                log.warning("blocked %s: %s", rec.qualified, "; ".join(x.reason for x in f if x.level == "high"))
                 continue
-            self.catalog.add(rec)
+            catalog.add(model_view(rec, others))
+        self.catalog, self.findings, self.blocked = catalog, findings, blocked
         self.planner.catalog = self.catalog
         from quiver.expand import Expander
 
