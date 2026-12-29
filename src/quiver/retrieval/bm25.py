@@ -48,8 +48,12 @@ class BM25Index:
         import os
 
         self.k1, self.b = k1, b
-        # How request words that tools never use get bridged: "learned" (from each tool's
-        # example requests, see quiver.lexicon), "hand" (the old word list), or "none".
+        # How request words that tools never use get bridged: "none", "learned" (from each
+        # tool's example requests, see quiver.lexicon) or "hand" (the old word list).
+        # The default comes from the retriever: with a meaning-based path (dense or learned
+        # sparse) BM25 runs plain, because the hand list scored the same as none on the blind
+        # set and on four outside ToolRet sets and only helped on the sets it was written
+        # against. Keyword-only installs still need some bridge for paraphrase.
         self.lexicon_mode = lexicon_mode or os.environ.get("QUIVER_LEXICON", "hand")
         self.lexicon = None
         self.doc_expander = None  # a SparseIndex: adds learned terms to each tool at index time

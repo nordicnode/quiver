@@ -19,7 +19,11 @@ class HybridRetriever:
         self, dense: DenseIndex | None = None, rrf_k: int = 20, depth: int = 120, reranker=None, rerank_depth: int = 25,
         sparse=None, doc_expander=None,
     ) -> None:
-        self.bm25 = BM25Index()
+        import os
+
+        meaning_path = dense is not None or sparse is not None
+        default_lexicon = "none" if meaning_path else "hand"
+        self.bm25 = BM25Index(lexicon_mode=os.environ.get("QUIVER_LEXICON", default_lexicon))
         self.bm25.doc_expander = doc_expander
         self.dense = dense
         self.sparse = sparse  # learned sparse index (quiver.retrieval.sparse), optional
