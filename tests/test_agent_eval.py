@@ -79,3 +79,32 @@ def test_pinned_condition_end_to_end(ev):
     share = {c: r["cached_tokens"] / r["input_tokens"] for c, r in rows.items()}
     assert share["pinned"] > share["quiver"]
     assert pinned["uncached_tokens"] < rows["all"]["uncached_tokens"]
+
+
+# ---------------------------------------------------------------- #14 runs don't mix
+
+def _row(ev, key, config, task, cond, ok):
+    return {"model": ev.MODEL, "run_key": key, "run": config, "cond": cond, "task": task, "ok": ok,
+            "input_tokens": 1000, "turns": 3}
+
+
+def test_report_counts_only_this_runs_rows_and_tasks(ev, tmp_path):
+    old_cfg = ev.run_config("blind", "none", code="abc")
+    new_cfg = ev.run_config("blind3", "snowflake/snowflake-arctic-embed-m", code="abc")
+    old, new = ev.run_key(old_cfg), ev.run_key(new_cfg)
+    assert old != new
+    rows = [_row(ev, old, old_cfg, t, c, c == "all") for t in ("old 1", "old 2") for c in ("all", "quiver")]
+    rows += [_row(ev, new, new_cfg, t, c, True) for t in ("b3 1", "b3 2") for c in ("all", "quiver")]
+    rows += [{"model": ev.MODEL, "cond": "quiver", "task": "b3 1", "ok": False, "input_tokens": 1, "turns": 1}]  # legacy
+    p = tmp_path / "r.jsonl"
+    p.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    out = ev.report(str(p), ["all", "quiver"], new, ["b3 1", "b3 2", "b3 3"])
+    assert out["quiver"]["tasks"] == 2 and out["quiver"]["solved"] == 1.0
+
+
+def test_run_key_changes_with_everything_that_decides_the_outcome(ev):
+    base = ev.run_config("blind", "none", code="abc")
+    for other in (ev.run_config("blind2", "none", code="abc"), ev.run_config("blind", "x/y", code="abc"),
+                  ev.run_config("blind", "none", code="def")):
+        assert ev.run_key(other) != ev.run_key(base)
+    assert ev.run_key(ev.run_config("blind", "none", code="abc")) == ev.run_key(base)
