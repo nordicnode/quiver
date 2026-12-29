@@ -81,19 +81,19 @@ def _cat(server, names):
 
 
 def test_catalog_words_never_come_from_another_catalog():
-    import gc
-
     from quiver.signals import catalog_words
 
-    for _ in range(200):  # freed catalogs' ids get reused; versions never do
+    reused = 0
+    for _ in range(50):  # freed catalogs' ids get reused (refcounting frees at once); versions never do
         a = _cat("slack", ["post_message", "list_channels"])
         assert "slack" in catalog_words(a)
+        old = id(a)
         del a
-        gc.collect()
         b = _cat("github", ["create_issue", "list_repos"])
+        reused += id(b) == old
         assert "slack" not in catalog_words(b)
         del b
-        gc.collect()
+    assert reused  # the situation the old id() key got wrong did occur
 
 
 def test_catalog_version_changes_on_every_mutation():
