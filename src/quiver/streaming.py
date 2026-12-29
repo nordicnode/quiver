@@ -8,6 +8,7 @@ exact message the non-streaming endpoint would have returned.
 
 from __future__ import annotations
 
+import codecs
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -23,13 +24,20 @@ class StreamError(Exception):
 
 
 class SSEParser:
-    """Incremental Server-Sent Events parser: feed bytes, get (event, data) pairs."""
+    """Incremental Server-Sent Events parser: feed bytes, get (event, data) pairs.
+
+    Network chunks do not respect character boundaries, so bytes go through one incremental
+    UTF-8 decoder for the whole stream: a character split across two chunks is decoded once
+    both halves are in, never replaced. An event still incomplete when the stream ends is
+    dropped, as the SSE spec says.
+    """
 
     def __init__(self) -> None:
         self._buf = ""
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
     def feed(self, chunk: bytes | str) -> list[tuple[str, str]]:
-        self._buf += chunk.decode("utf-8", errors="replace") if isinstance(chunk, bytes) else chunk
+        self._buf += self._decoder.decode(chunk) if isinstance(chunk, bytes) else chunk
         self._buf = self._buf.replace("\r\n", "\n")
         out = []
         while "\n\n" in self._buf:

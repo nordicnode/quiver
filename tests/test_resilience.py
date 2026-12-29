@@ -367,3 +367,41 @@ async def test_all_upstreams_down_fails_fast_with_retry_after():
     with pytest.raises(UpstreamError) as e:
         await p.messages(BODY)
     assert e.value.kind == "circuit_open" and e.value.retry_after > 0 and len(http.calls) == 1
+
+
+# ---------------------------------------------------------------- UTF-8 split across chunks (#4)
+
+def test_sse_parser_keeps_utf8_split_across_chunks():
+    data = 'data: {"t":"caf\u00e9 \U0001F600 \u65e5\u672c"}\n\n'.encode()
+    for cut in range(1, len(data)):  # every split point, including inside each multi-byte character
+        p = SSEParser()
+        out = p.feed(data[:cut]) + p.feed(data[cut:])
+        assert json.loads(out[0][1])["t"] == "caf\u00e9 \U0001F600 \u65e5\u672c", cut
+
+
+def test_sse_parser_byte_by_byte():
+    data = "".join(f'event: e\ndata: {{"t":"\u00fc\u00df {i} \U0001F680"}}\n\n' for i in range(3)).encode()
+    p = SSEParser()
+    out = [ev for b in data for ev in p.feed(bytes([b]))]
+    assert [json.loads(d)["t"] for _, d in out] == [f"\u00fc\u00df {i} \U0001F680" for i in range(3)]
+
+
+async def test_upstream_keeps_tool_arguments_split_mid_character():
+    """Through the whole upstream path: a tool call's JSON arguments with non-ASCII text, the
+    network chunks cut inside characters."""
+    events = [
+        {"type": "message_start", "message": {"id": "m", "role": "assistant", "model": "x", "usage": {}}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "t", "name": "w",
+                                                                      "input": {}}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta",
+                                                              "partial_json": '{"body": "na\u00efve \u2603"}'}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 1}},
+        {"type": "message_stop"}]
+    # Raw UTF-8 on the wire, as providers send it (not \u escapes).
+    stream = b"".join(f"event: {e['type']}\ndata: {json.dumps(e, ensure_ascii=False)}\n\n".encode() for e in events)
+    assert "\u00ef".encode() in stream
+    chunks = [stream[i:i + 7] for i in range(0, len(stream), 7)]
+    up = Upstream(UpstreamSpec("https://up"), fast(), FakeHttp([(200, {}, chunks)]))
+    res = await up.complete({"messages": []}, {})
+    assert res["content"][0]["input"] == {"body": "na\u00efve \u2603"}
