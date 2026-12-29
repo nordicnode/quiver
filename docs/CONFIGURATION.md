@@ -106,7 +106,7 @@ variables below.
 |---|---|
 | `QUIVER_HOME` | Where Quiver keeps its data (default `~/.quiver`) |
 | `QUIVER_PROJECT` | Which project's usage memory to use (default: the current folder's name) |
-| `QUIVER_LLM_BASE_URL`, `QUIVER_LLM_MODEL`, `QUIVER_LLM_API_KEY` | The model `quiver expand` uses to write example requests |
+| `QUIVER_LLM_BASE_URL`, `QUIVER_LLM_MODEL`, `QUIVER_LLM_API_KEY` | The model `quiver expand` uses to write example requests (required, or pass `--use-default-endpoint` for the free public one, a third party) |
 | `QUIVER_UPSTREAM`, `QUIVER_OPENAI_UPSTREAM` | Proxy upstreams, same as `--upstream` and `--openai-upstream` |
 | `QUIVER_UPSTREAM_KEY` | API key the proxy sends upstream; when unset, the client's own key is passed through |
 | `QUIVER_DENSE_MODEL` | Default embedding model when none is configured: a fastembed model name, or the folder of a model trained with `scripts/train_retriever.py` (see [TRAINING.md](TRAINING.md)) |

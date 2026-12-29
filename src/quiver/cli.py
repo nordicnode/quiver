@@ -144,13 +144,21 @@ def cmd_eval(args) -> None:
 
 
 def cmd_expand(args) -> None:
+    from quiver.expand import DEFAULT_BASE, NO_ENDPOINT
     from quiver.gateway import Gateway
+
+    if not os.environ.get("QUIVER_LLM_BASE_URL") and not args.use_default_endpoint:
+        raise QuiverError(NO_ENDPOINT)  # before connecting to anything
 
     async def go():
         async with Gateway(_config(args)) as gw:
             recs = list(gw.catalog)
-            n = gw.expander.generate(recs, progress=lambda a, b: print(f"  {a}/{b} tools", flush=True),
-                                     refresh=args.refresh)
+            if not os.environ.get("QUIVER_LLM_BASE_URL"):
+                gw.expander.base = DEFAULT_BASE
+            n = gw.expander.generate(
+                recs, progress=lambda a, b: print(f"  {a}/{b} tools", flush=True), refresh=args.refresh,
+                on_send=lambda k: print(f"Sending {k} tools' names, descriptions and parameter names to "
+                                        f"{gw.expander.egress()}", flush=True))
             print(f"Wrote example requests for {n} new or changed tools "
                   f"({gw.expander.apply(recs)} of {len(recs)} covered).")
 
@@ -289,6 +297,9 @@ def main(argv: list[str] | None = None) -> None:
     common(p)
     p.add_argument("--refresh", action="store_true",
                    help="rewrite every tool's examples (tools that are new or changed are always written)")
+    p.add_argument("--use-default-endpoint", action="store_true",
+                   help="send tool descriptions to the free public endpoint when QUIVER_LLM_BASE_URL is unset "
+                        "(a third party)")
     p.set_defaults(fn=cmd_expand)
 
     p = sub.add_parser("proxy", help="model proxy with built-in tool search, for any Anthropic-format or "
