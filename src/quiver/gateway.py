@@ -19,7 +19,7 @@ from quiver.loopguard import LoopGuard
 from quiver.planner import Pick, Planner
 from quiver.prior import FALLBACK_REASON
 from quiver.reducer import ReducePolicy, Reducer, ResultStore
-from quiver.retrieval.dense import DenseIndex, make_embedder
+from quiver.retrieval.dense import DenseIndex, resolve_embedder
 from quiver.retrieval.hybrid import HybridRetriever
 from quiver.schema import slim
 from quiver.security import (
@@ -71,7 +71,7 @@ class Gateway:
         self.config = config
         s = config.settings
         self.catalog = Catalog()
-        embedder = make_embedder(s.dense_backend, s.dense_model, str(s.data_dir / "models"))
+        embedder = resolve_embedder(s.dense_backend, s.dense_model, str(s.data_dir / "models"))
         dense = DenseIndex(embedder, s.data_dir / "vectors.json") if embedder else None
         self.retriever = HybridRetriever(dense)
         self.usage = usage or UsageStore(s.data_dir / "usage.sqlite", project=s.project)

@@ -1,16 +1,19 @@
 """Optional dense retrieval.
 
 Backends are pluggable. ``fastembed`` runs small ONNX embedding models on CPU with no
-GPU and no torch. ``none`` disables the dense path (BM25 only). Vectors are cached on
+GPU and no torch. ``none`` disables the dense path (BM25 only). ``auto`` (the default)
+uses fastembed when it is installed and keyword search otherwise. Vectors are cached on
 disk by tool fingerprint, so restarts don't re-embed an unchanged catalog.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import math
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol
 
@@ -223,13 +226,74 @@ class DenseIndex:
         return scored[:limit]
 
 
-def make_embedder(backend: str, model: str | None, cache_dir: str | None) -> Embedder | None:
-    if backend in ("none", "", None):
+AUTO_BACKEND = "auto"
+_WARNED: set[str] = set()
+
+
+def _warn_once(key: str, message: str) -> None:
+    if key in _WARNED:
+        return
+    _WARNED.add(key)
+    log.warning(message)
+
+
+def fastembed_available() -> bool:
+    """True when the optional ``dense`` extra (fastembed) is installed."""
+    try:
+        return importlib.util.find_spec("fastembed") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def resolve_backend(
+    configured: str | None = None,
+    *,
+    forced: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Which dense backend to use: ``fastembed`` or ``none``.
+
+    An explicit CLI choice (``forced``) wins, then ``configured`` (``settings.dense.backend``),
+    then $QUIVER_DENSE_BACKEND. ``auto`` (the default) uses fastembed when it is installed and
+    keyword search otherwise.
+    """
+    env = os.environ if env is None else env
+    for value in (forced, configured, env.get("QUIVER_DENSE_BACKEND")):
+        backend = (value or "").strip().lower()
+        if backend and backend != AUTO_BACKEND:
+            return backend
+    return "fastembed" if fastembed_available() else "none"
+
+
+def resolve_embedder(
+    configured: str | None = None,
+    model: str | None = None,
+    cache_dir: str | None = None,
+    *,
+    forced: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> Embedder | None:
+    """The embedder for the resolved dense backend, or None for keyword-only search.
+
+    A forced/configured backend or model that cannot load (missing extra, unknown backend,
+    bad model name, failed download) warns once and falls back to keyword search, never raises.
+    """
+    backend = resolve_backend(configured, forced=forced, env=env)
+    if backend in ("none", ""):
         return None
-    if backend == "fastembed":
-        try:
-            return FastEmbedder(model or default_model(), cache_dir=cache_dir)
-        except ImportError:
-            log.warning("fastembed is not installed (pip install 'quiver-mcp[dense]'); using BM25 only")
-            return None
-    raise ValueError(f"unknown dense backend {backend!r}")
+    if backend != "fastembed":
+        _warn_once(f"backend:{backend}", f"unknown dense backend {backend!r}; using BM25 only")
+        return None
+    chosen = model or default_model()
+    try:
+        return FastEmbedder(chosen, cache_dir=cache_dir)
+    except ImportError:
+        _warn_once(
+            "fastembed-missing",
+            "fastembed is not installed (pip install 'quiver-mcp[dense]'); using BM25 only",
+        )
+        return None
+    except Exception as e:
+        detail = " ".join(str(e).split()) or type(e).__name__
+        _warn_once(f"model:{chosen}", f"could not load dense model {chosen!r}: {detail}; using BM25 only")
+        return None
