@@ -151,9 +151,10 @@ def cmd_proxy(args) -> None:
 
     factory = HybridRetriever
     if args.dense:
+        from quiver.proxy import CachingEmbedder
         from quiver.retrieval.dense import DenseIndex, FastEmbedder
 
-        emb = FastEmbedder(args.dense)
+        emb = CachingEmbedder(FastEmbedder(args.dense))  # vectors reused across tool lists
 
         def factory():
             return HybridRetriever(DenseIndex(emb))

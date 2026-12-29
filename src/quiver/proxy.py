@@ -40,13 +40,18 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import hashlib
 import ipaddress
 import json
 import logging
 import os
 import tempfile
+import threading
 import time
+from array import array
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -118,40 +123,114 @@ def _record(tool: dict[str, Any]) -> ToolRecord:
     )
 
 
+def catalog_key(tools: list[dict[str, Any]]) -> str:
+    """Content hash of a tool list: everything search reads from it (name, description and
+    input schema), canonically serialised. Equal lists share one index; any change makes a new
+    one."""
+    doc = [[t.get("name"), t.get("description") or "", t.get("input_schema")] for t in tools]
+    return hashlib.sha256(json.dumps(doc, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
 class ToolIndex:
-    """A planner over one request's tool list, cached by the list's names and descriptions.
+    """Search over one request's tool list, with an index cached per list (by
+    :func:`catalog_key`, least recently used dropped beyond ``max_cached``).
+
+    Building an index (embedding every tool, with dense search on) and planning are CPU work,
+    so :meth:`asearch` runs them on a worker thread and the event loop keeps serving every
+    other stream meanwhile. The worker is a single thread: the retrievers and the planner keep
+    caches that are not safe to share between threads, and one worker also means two requests
+    for the same new list build it once, not twice.
 
     ``enrich`` (optional) gets the records before indexing, e.g. to attach cached example
     requests (``Expander.apply``).
     """
 
-    def __init__(self, retriever_factory=HybridRetriever, enrich=None) -> None:
+    def __init__(self, retriever_factory=HybridRetriever, enrich=None, max_cached: int = 32) -> None:
         self._factory = retriever_factory
         self._enrich = enrich
-        self._cache: dict[int, tuple[Catalog, Planner, dict[str, str]]] = {}
+        self.max_cached = max_cached
+        self._cache: OrderedDict[str, tuple[Catalog, Planner, dict[str, str]]] = OrderedDict()
+        self._lock = threading.Lock()  # guards the cache for direct (non-worker) callers
+        self._worker: ThreadPoolExecutor | None = None
+        self.builds = 0
 
     def planner_for(self, tools: list[dict[str, Any]]) -> tuple[Planner, dict[str, str]]:
-        key = hash(tuple((t.get("name"), t.get("description", "")) for t in tools))
-        hit = self._cache.get(key)
-        if hit:
-            return hit[1], hit[2]
-        cat = Catalog()
-        by_q: dict[str, str] = {}
-        records = []
-        for t in tools:
-            rec = _record(t)
-            cat.add(rec)
-            records.append(rec)
-            by_q[rec.qualified] = t["name"]
-        if self._enrich:
-            self._enrich(records)
-        retr = self._factory()
-        retr.build(list(cat))
-        planner = Planner(cat, retr)
-        if len(self._cache) > 32:
-            self._cache.clear()
-        self._cache[key] = (cat, planner, by_q)
-        return planner, by_q
+        key = catalog_key(tools)
+        with self._lock:
+            hit = self._cache.get(key)
+            if hit:
+                self._cache.move_to_end(key)
+                return hit[1], hit[2]
+            cat = Catalog()
+            by_q: dict[str, str] = {}
+            records = []
+            for t in tools:
+                rec = _record(t)
+                cat.add(rec)
+                records.append(rec)
+                by_q[rec.qualified] = t["name"]
+            if self._enrich:
+                self._enrich(records)
+            retr = self._factory()
+            retr.build(list(cat))
+            planner = Planner(cat, retr)
+            self.builds += 1
+            self._cache[key] = (cat, planner, by_q)
+            while len(self._cache) > self.max_cached:
+                self._cache.popitem(last=False)
+            return planner, by_q
+
+    def search(self, tools: list[dict[str, Any]], query: str, max_tools: int) -> list[str]:
+        """The client's names of the tools to load for ``query`` (blocking)."""
+        planner, by_q = self.planner_for(tools)
+        return [by_q[p.tool] for p in planner.plan(query, max_tools=max_tools) if p.tool in by_q]
+
+    async def asearch(self, tools: list[dict[str, Any]], query: str, max_tools: int) -> list[str]:
+        """:meth:`search` on the worker thread."""
+        if self._worker is None:
+            self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="quiver-search")
+        return await asyncio.get_running_loop().run_in_executor(self._worker, self.search, tools, query, max_tools)
+
+
+class CachingEmbedder:
+    """An embedder with its vectors kept in memory by content hash, so a tool already embedded
+    for one tool list is not embedded again for the next (an app adding one tool, or two apps
+    sharing a server). Bounded: the least recently used vectors go first."""
+
+    def __init__(self, inner: Any, max_vectors: int = 20_000) -> None:
+        self.inner = inner
+        self.name = getattr(inner, "name", "custom")
+        self.max_vectors = max_vectors
+        self._vecs: OrderedDict[str, array] = OrderedDict()
+        self.embedded = 0  # texts actually sent to the model
+
+    def _key(self, kind: str, text: str) -> str:
+        return hashlib.sha256(f"{self.name}\0{kind}\0{text}".encode()).hexdigest()
+
+    def _many(self, kind: str, texts: list[str], embed) -> list[list[float]]:
+        keys = [self._key(kind, t) for t in texts]
+        todo = list(dict.fromkeys(t for t, k in zip(texts, keys, strict=True) if k not in self._vecs))
+        if todo:
+            self.embedded += len(todo)
+            for t, v in zip(todo, embed(todo), strict=True):
+                self._vecs[self._key(kind, t)] = array("f", v)
+        out = []
+        for k in keys:
+            self._vecs.move_to_end(k)
+            out.append(list(self._vecs[k]))
+        while len(self._vecs) > self.max_vectors:
+            self._vecs.popitem(last=False)
+        return out
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return self._many("doc", texts, self.inner.embed_documents)
+
+    def embed_queries(self, texts: list[str]) -> list[list[float]]:
+        many = getattr(self.inner, "embed_queries", None)
+        return self._many("query", texts, many or (lambda ts: [self.inner.embed_query(t) for t in ts]))
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.embed_queries([text])[0]
 
 
 def _task_text(messages: list[dict[str, Any]]) -> str:
@@ -553,18 +632,18 @@ class LoadoutProxy:
             "input_schema": SEARCH_TASK_SCHEMA,
         }
 
-    def _pick(self, candidates: list[dict[str, Any]], query: str, messages, max_tools: int | None = None) -> list[str]:
+    async def _pick(self, candidates: list[dict[str, Any]], query: str, messages,
+                    max_tools: int | None = None) -> list[str]:
         if not candidates:
             return []
-        planner, by_q = self.index.planner_for(candidates)
         if len(query.split()) < 4:
             query = f"{query} {_task_text(messages)}".strip()
         self.stats["searches"] += 1
-        return [by_q[p.tool] for p in planner.plan(query, max_tools=max_tools or self.max_tools) if p.tool in by_q]
+        return await self.index.asearch(candidates, query, max_tools or self.max_tools)
 
-    def _answer_search(self, body: dict[str, Any], block: dict[str, Any]) -> dict[str, Any]:
+    async def _answer_search(self, body: dict[str, Any], block: dict[str, Any]) -> dict[str, Any]:
         tools = [t for t in body["tools"] if t.get("name") != SEARCH_TOOL and t.get("defer_loading")]
-        names = self._pick(tools, (block.get("input") or {}).get("task") or "", body.get("messages", []))
+        names = await self._pick(tools, (block.get("input") or {}).get("task") or "", body.get("messages", []))
         refs = [{"type": "tool_reference", "tool_name": n} for n in names]
         if not refs:
             refs = [{"type": "text", "text": "No matching tools. Try describing the task differently."}]
@@ -661,16 +740,16 @@ class LoadoutProxy:
                 # The model searched and called real tools in the same turn: return the real
                 # calls to the client and drop the search (its loads are not needed yet).
                 return {**resp, "content": [b for b in content if b.get("name") != SEARCH_TOOL]}
-            work = self._native_next(work, content, searches)
+            work = await self._native_next(work, content, searches)
         return resp
 
-    def _native_next(self, work: dict[str, Any], content: list[dict[str, Any]],
+    async def _native_next(self, work: dict[str, Any], content: list[dict[str, Any]],
                      searches: list[dict[str, Any]]) -> dict[str, Any]:
         """The next request of a native search loop: the search turn and its answer appended."""
         work = copy.deepcopy(work)
         work["messages"] = list(work.get("messages", [])) + [
             {"role": "assistant", "content": content},
-            {"role": "user", "content": [self._answer_search(work, b) for b in searches]},
+            {"role": "user", "content": [await self._answer_search(work, b) for b in searches]},
         ]
         return work
 
@@ -697,17 +776,17 @@ class LoadoutProxy:
                 return resp
             if any(b.get("type") == "tool_use" and b.get("name") != SEARCH_TOOL for b in content):
                 return {**resp, "content": [b for b in content if b.get("name") != SEARCH_TOOL]}
-            work = self._inline_next(work, content, searches, state)
+            work = await self._inline_next(work, content, searches, state)
         return resp
 
-    def _inline_next(self, work: dict[str, Any], content: list[dict[str, Any]], searches: list[dict[str, Any]],
+    async def _inline_next(self, work: dict[str, Any], content: list[dict[str, Any]], searches: list[dict[str, Any]],
                      state: _InlineState) -> dict[str, Any]:
         """The next request of an inline search loop: found tools appended to the tool list,
         the search turn and its answer to the messages."""
         loaded = self._loaded.setdefault(state.key, [])
         results = []
         for b in searches:
-            picks = self._pick(state.searchable, (b.get("input") or {}).get("task") or "", work.get("messages", []))
+            picks = await self._pick(state.searchable, (b.get("input") or {}).get("task") or "", work.get("messages", []))
             new = [n for n in picks if n not in loaded]
             loaded.extend(new)
             work = copy.deepcopy(work)
@@ -756,11 +835,11 @@ class LoadoutProxy:
         self.stats["ledger_hits"] = self.stats.get("ledger_hits", 0) + hits
         return out, h
 
-    def _classify(self, c: Call, by_name: dict[str, ToolDef], pinned: set[str], cands, messages):
+    async def _classify(self, c: Call, by_name: dict[str, ToolDef], pinned: set[str], cands, messages):
         """("pass", None) | ("real", (name, args)) | ("internal", (text, is_error))."""
         if c.name == SEARCH_TOOL:
             task = (c.args or {}).get("task") or ""
-            found = [by_name[n] for n in self._pick(cands, str(task), messages)]
+            found = [by_name[n] for n in await self._pick(cands, str(task), messages)]
             if not found:
                 return "internal", ("No matching tools. Try describing the task differently.", False)
             return "internal", (dumps({
@@ -784,7 +863,7 @@ class LoadoutProxy:
         d = by_name.get(name)
         if d is None or d.server_tool or name in INTERNAL:
             guess = name.replace(SEP, " ").replace("_", " ").replace("-", " ")
-            alts = [by_name[n] for n in self._pick(cands, guess, [], max_tools=3)]
+            alts = [by_name[n] for n in await self._pick(cands, guess, [], max_tools=3)]
             text = f"There is no tool named {name!r}."
             if alts:
                 text += " Closest: " + dumps([{"name": a.name, "input_schema": slim_schema(a.input_schema)} for a in alts])
@@ -851,7 +930,7 @@ class LoadoutProxy:
             seen_ids: set[str] = set()
             for i, c in enumerate(shape.calls(a_up)):
                 _fix_call_id(c.raw, seen_ids, req.prefix, rnd, i)
-            verdicts = {c.id: self._classify(c, req.by_name, req.pinned, req.cands, work["messages"])
+            verdicts = {c.id: await self._classify(c, req.by_name, req.pinned, req.cands, work["messages"])
                         for c in shape.calls(a_up)}
             internal = [cid for cid, v in verdicts.items() if v[0] == "internal"]
             final = len(internal) < len(verdicts) or not internal or rnd == MAX_SEARCH_ROUNDS
@@ -976,7 +1055,7 @@ class LoadoutProxy:
             aborted = bool(resp.get("quiver"))  # the loop detector cut the answer off
             await relay.close_round(complete=not aborted)
             result = relay.round_result()
-            nxt = None if aborted else policy.follow_up(work, result, last=rnd == MAX_SEARCH_ROUNDS)
+            nxt = None if aborted else await policy.follow_up(work, result, last=rnd == MAX_SEARCH_ROUNDS)
             if nxt is None:
                 break
             work = nxt
@@ -1026,12 +1105,12 @@ class _Live:
         self.hidden: list[dict[str, Any]] = []  # calls of this attempt the client does not get
         self.real = 0  # calls of this attempt the client gets
 
-    def decide(self, raw: dict[str, Any]) -> dict[str, Any] | None:
+    async def decide(self, raw: dict[str, Any]) -> dict[str, Any] | None:
         """A complete tool call -> what the client gets, or None to keep it in the proxy."""
         self.real += 1
         return raw
 
-    def follow_up(self, work: dict[str, Any], result: dict[str, Any], last: bool) -> dict[str, Any] | None:
+    async def follow_up(self, work: dict[str, Any], result: dict[str, Any], last: bool) -> dict[str, Any] | None:
         """The next upstream request after this round, or None when this round was the answer."""
         return None
 
@@ -1049,22 +1128,22 @@ class _NativeLive(_Live):
         if self.check:
             self.check.next_request(work)
 
-    def decide(self, raw):
+    async def decide(self, raw):
         if raw.get("name") == SEARCH_TOOL:
             self.hidden.append(raw)
             return None
-        return super().decide(raw)
+        return await super().decide(raw)
 
     def _searches(self, result):
         return [b for b in result.get("content") or [] if b.get("type") == "tool_use" and b.get("name") == SEARCH_TOOL]
 
-    def follow_up(self, work, result, last):
+    async def follow_up(self, work, result, last):
         if self.check:
             self.check.calls([b.get("name") for b in result.get("content") or [] if b.get("type") == "tool_use"])
         # A search alongside real calls is dropped: the real calls go to the client (as unstreamed).
         if last or self.real or not self.hidden:
             return None
-        return self.proxy._native_next(work, result.get("content") or [], self._searches(result))
+        return await self.proxy._native_next(work, result.get("content") or [], self._searches(result))
 
 
 class _InlineLive(_NativeLive):
@@ -1072,10 +1151,10 @@ class _InlineLive(_NativeLive):
         super().__init__(proxy)
         self.state = state
 
-    def follow_up(self, work, result, last):
+    async def follow_up(self, work, result, last):
         if last or self.real or not self.hidden:
             return None
-        return self.proxy._inline_next(work, result.get("content") or [], self._searches(result), self.state)
+        return await self.proxy._inline_next(work, result.get("content") or [], self._searches(result), self.state)
 
 
 class _PinnedLive(_Live):
@@ -1089,11 +1168,11 @@ class _PinnedLive(_Live):
         self.seen: set[str] = set()
         self.verdicts: dict[str, tuple[str, Any]] = {}
 
-    def decide(self, raw):
+    async def decide(self, raw):
         _fix_call_id(raw, self.seen, self.req.prefix, self.rnd, len(self.verdicts))
         call = self.shape.call_of(raw)
         r = self.req
-        kind, val = self.verdicts[call.id] = self.proxy._classify(call, r.by_name, r.pinned, r.cands,
+        kind, val = self.verdicts[call.id] = await self.proxy._classify(call, r.by_name, r.pinned, r.cands,
                                                                   self.work["messages"])
         if kind == "internal":
             self.hidden.append(raw)
@@ -1101,7 +1180,7 @@ class _PinnedLive(_Live):
         self.real += 1
         return raw if kind == "pass" else self.shape.real_call(call, *val)
 
-    def follow_up(self, work, result, last):
+    async def follow_up(self, work, result, last):
         if last or self.real or not self.hidden:
             return None
         a_up = self.shape.assistant(result)

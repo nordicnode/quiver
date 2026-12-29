@@ -1,7 +1,13 @@
 """The model proxy with a scripted upstream: the model searches, then calls a real tool."""
 
+import asyncio
+import hashlib
+import time
+
 from quiver.demo import demo_records
-from quiver.proxy import SEARCH_TOOL, LoadoutProxy, sse_from_message
+from quiver.proxy import SEARCH_TOOL, CachingEmbedder, LoadoutProxy, ToolIndex, sse_from_message
+from quiver.retrieval.dense import DenseIndex
+from quiver.retrieval.hybrid import HybridRetriever
 
 
 def _client_tools():
@@ -148,3 +154,105 @@ def test_breakpoints_respect_client_marks_and_limit():
     # Configurable off.
     off = LoadoutProxy(upstream="https://api.anthropic.com", cache_breakpoints=False)
     assert _marks(off.rewrite({"tools": _client_tools(), "messages": [{"role": "user", "content": "x"}]})) == []
+
+
+# ---------------------------------------------------------------- search off the event loop (#13)
+
+class SlowRetriever(HybridRetriever):
+    """BM25, with an index build that blocks its thread like a CPU-bound embedding pass."""
+
+    builds = 0
+
+    def build(self, records):
+        SlowRetriever.builds += 1
+        time.sleep(0.3)
+        super().build(records)
+
+
+async def test_search_does_not_block_the_event_loop():
+    async def upstream(body, headers):
+        if len(body["messages"]) == 1:
+            return {"role": "assistant", "stop_reason": "tool_use", "content": [
+                {"type": "tool_use", "id": "t1", "name": SEARCH_TOOL, "input": {"task": "restart the docker container"}}]}
+        return {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}]}
+
+    proxy = LoadoutProxy(transport=upstream, retriever_factory=SlowRetriever, mode="native")
+    body = {"model": "m", "max_tokens": 9, "tools": _client_tools(),
+            "messages": [{"role": "user", "content": "restart the docker container"}]}
+    ticks = 0
+    done = asyncio.Event()
+
+    async def other_stream():  # another client's stream, which must keep moving meanwhile
+        nonlocal ticks
+        while not done.is_set():
+            ticks += 1
+            await asyncio.sleep(0.01)
+
+    t = asyncio.create_task(other_stream())
+    start = time.monotonic()
+    await proxy.messages(body)
+    done.set()
+    await t
+    assert time.monotonic() - start >= 0.3
+    assert ticks >= 10, ticks  # ~30 when the build runs off the loop; 1-2 when it blocks it
+
+
+async def test_concurrent_searches_build_one_index_per_tool_list():
+    SlowRetriever.builds = 0
+    index = ToolIndex(SlowRetriever)
+    tools = _client_tools()
+    a, b = await asyncio.gather(index.asearch(tools, "restart the docker container", 5),
+                                index.asearch(tools, "post a slack message", 5))
+    assert SlowRetriever.builds == 1 and index.builds == 1
+    assert "docker__restart_container" in a and any(n.startswith("slack__") for n in b)
+
+
+def test_index_cache_is_keyed_by_content_and_evicts_least_recently_used():
+    index = ToolIndex(HybridRetriever, max_cached=2)
+    tools = _client_tools()
+    index.search(tools, "restart docker", 3)
+    # Same names and descriptions, different schema: a different index, not the stale one.
+    changed = [dict(t, input_schema={"type": "object", "properties": {"renamed": {"type": "string"}}})
+               if t["name"] == "docker__restart_container" else t for t in tools]
+    planner, _ = index.planner_for(changed)
+    assert index.builds == 2
+    assert "renamed" in planner.catalog.get("docker__restart_container").input_schema["properties"]
+    index.search(tools, "restart docker", 3)  # the first list again: still cached, now most recent
+    index.search(tools[:-1], "restart docker", 3)  # a third list evicts the least recent (changed)
+    assert index.builds == 3
+    index.search(tools, "restart docker", 3)
+    assert index.builds == 3
+    index.planner_for(changed)
+    assert index.builds == 4
+
+
+class CountingEmbedder:
+    name = "fake"
+
+    def __init__(self):
+        self.docs = 0
+
+    def _vec(self, text):
+        h = hashlib.sha256(text.encode()).digest()
+        return [b / 255 for b in h[:16]]
+
+    def embed_documents(self, texts):
+        self.docs += len(texts)
+        return [self._vec(t) for t in texts]
+
+    def embed_query(self, text):
+        return self._vec("q" + text)
+
+
+def test_vectors_are_reused_across_tool_lists():
+    inner = CountingEmbedder()
+    emb = CachingEmbedder(inner)
+    index = ToolIndex(lambda: HybridRetriever(DenseIndex(emb)))
+    tools = _client_tools()
+    index.search(tools, "restart the docker container", 5)
+    assert inner.docs == len(tools)
+    extra = {"name": "notes__add_note", "description": "Add a note", "input_schema": {"type": "object"}}
+    index.search(tools + [extra], "restart the docker container", 5)  # a new list, one new tool
+    assert inner.docs == len(tools) + 1
+    index.search(list(reversed(tools)), "add a note", 5)  # reordered: a new index, no new vectors
+    assert inner.docs == len(tools) + 1

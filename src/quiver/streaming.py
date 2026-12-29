@@ -9,6 +9,7 @@ exact message the non-streaming endpoint would have returned.
 from __future__ import annotations
 
 import codecs
+import inspect
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -289,8 +290,13 @@ def sse_text(event: str, data: str, named: bool = True) -> str:
 
 Emit = Callable[[str], Awaitable[None]]
 # Called when a tool call has arrived in full, with the call as the upstream produced it (the
-# callee may fix its id in place). Returns the call to hand the client, or None to keep it.
+# callee may fix its id in place). Returns (or, when a coroutine function, resolves to) the
+# call to hand the client, or None to keep it.
 Decide = Callable[[dict[str, Any]], Any]
+
+
+async def _decided(out: Any) -> Any:
+    return await out if inspect.isawaitable(out) else out
 
 
 class Relay:
@@ -442,7 +448,7 @@ class AnthropicRelay(Relay):
         if i in self.decided:
             return
         block = self.acc.block(i)
-        out = self.decide(block)
+        out = await _decided(self.decide(block))
         self.decided[i] = block  # after decide: it may have fixed the id
         if out is None:
             return
@@ -556,7 +562,7 @@ class OpenAIRelay(Relay):
         if idx in self.decided or idx not in self.acc.calls:
             return
         call = json.loads(json.dumps(self.acc.calls[idx]))
-        out = self.decide(call)
+        out = await _decided(self.decide(call))
         self.decided[idx] = call
         if out is None:
             return
