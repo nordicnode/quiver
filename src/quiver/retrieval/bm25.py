@@ -17,7 +17,7 @@ from quiver.text import expand_query, tokenize
 FIELD_WEIGHTS = {"name": 3, "server": 1, "params": 2, "description": 1, "param_desc": 1, "expansions": 1}
 
 
-def tool_tokens(rec: ToolRecord) -> list[str]:
+def tool_tokens(rec: ToolRecord, learned: list[tuple[str, float]] | None = None) -> list[str]:
     fields = {
         "name": rec.name + " " + (rec.title or ""),
         "server": rec.server,
@@ -30,6 +30,9 @@ def tool_tokens(rec: ToolRecord) -> list[str]:
     for f, text in fields.items():
         t = tokenize(text)
         toks.extend(t * FIELD_WEIGHTS[f])
+    # Learned-sparse document expansion: words the model says belong to this tool.
+    for word, w in learned or ():
+        toks.extend(tokenize(word) * max(1, round(w * 2)))
     return toks
 
 
@@ -49,6 +52,7 @@ class BM25Index:
         # example requests, see quiver.lexicon), "hand" (the old word list), or "none".
         self.lexicon_mode = lexicon_mode or os.environ.get("QUIVER_LEXICON", "hand")
         self.lexicon = None
+        self.doc_expander = None  # a SparseIndex: adds learned terms to each tool at index time
         self._docs: list[_Doc] = []
         self._df: Counter = Counter()
         self._avgdl = 0.0
@@ -56,8 +60,9 @@ class BM25Index:
     def build(self, records: list[ToolRecord]) -> None:
         self._docs = []
         self._df = Counter()
+        learned = self.doc_expander.expansion_terms(records) if self.doc_expander else {}
         for r in records:
-            toks = tool_tokens(r)
+            toks = tool_tokens(r, learned.get(r.qualified))
             tf = Counter(toks)
             self._docs.append(_Doc(r.qualified, tf, len(toks)))
             self._df.update(tf.keys())

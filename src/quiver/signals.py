@@ -210,8 +210,8 @@ def producers_for(rec: ToolRecord, param: str, catalog: Catalog, text: str = "",
     candidates = [r for r in catalog if r.server == rec.server and r.qualified != rec.qualified and _is_producer(r)]
     scored = []
     for r in candidates:
-        # A reader that itself needs an ID would only move the problem: it is not a source.
-        if required_ids(r):
+        # A reader that needs the very ID we want cannot produce it.
+        if param in required_ids(r):
             continue
         rt = set(tokenize(f"{r.name} {r.description}"))
         overlap = len(noun & rt) if noun else 0
@@ -224,6 +224,9 @@ def producers_for(rec: ToolRecord, param: str, catalog: Catalog, text: str = "",
             ntoks = [w.lower() for w in split_identifier(r.name).split()]
             if {"list", "search", "find", "snapshot"} & set(ntoks[:3]) or "list" in r.name.lower():
                 score += 1
+            # A reader that needs an ID of its own is a longer route: rank it after direct ones.
+            if required_ids(r):
+                score -= 1
             # A request that names the thing ("shows like Breaking Bad") finds its ID by search.
             if by_name and {"search", "find", "lookup"} & set(ntoks[:3]):
                 score += 2

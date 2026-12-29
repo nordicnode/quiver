@@ -87,3 +87,22 @@ async def test_inline_mode_loads_into_tool_list():
 
     proxy.transport = upstream2
     assert (await proxy.messages(body2))["content"][0]["text"] == "done"
+
+
+def test_inline_prefix_is_cache_stable():
+    """Loading tools must never change what comes before them in the prompt: the search
+    tool and the tools already present stay byte-identical, new tools only append."""
+    import json
+
+    from quiver.proxy import LoadoutProxy
+
+    tools = [{"name": f"t{i}", "description": f"tool {i}", "input_schema": {"type": "object"}} for i in range(40)]
+    proxy = LoadoutProxy(upstream="http://upstream.invalid", mode="inline")
+    body = {"model": "m", "messages": [{"role": "user", "content": "hi"}], "tools": tools}
+    first, _ = proxy.rewrite_inline(body)
+    key = proxy._conv_key(body)
+    proxy._loaded[key].extend(["t5", "t9"])
+    second, _ = proxy.rewrite_inline(body)
+    a, b = first["tools"], second["tools"]
+    assert json.dumps(a, sort_keys=True) == json.dumps(b[: len(a)], sort_keys=True)
+    assert [t["name"] for t in b[len(a):]] == ["t5", "t9"]

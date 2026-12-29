@@ -80,16 +80,27 @@ def chat(messages, tools, retries: int = 4):
     headers = {"content-type": "application/json", "user-agent": "quiver-eval/0.3"}
     if KEY:
         headers["authorization"] = f"Bearer {KEY}"
-    for attempt in range(retries):
+    for attempt in range(retries + 4):
         req = urllib.request.Request(f"{BASE}/chat/completions", data=data, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=180) as r:
                 return json.loads(r.read())
         except Exception as e:  # rate limits and transient errors
-            wait = 60 * (attempt + 1)
+            # A concurrency limit or a dropped connection clears in seconds; a real rate
+            # limit needs a longer pause.
+            body = getattr(e, "read", lambda: b"")() if hasattr(e, "code") else b""
+            quick = b"concurrency" in body or type(e).__name__ in ("IncompleteRead", "RemoteDisconnected")
+            wait = 10 * (attempt + 1) if quick else 60 * (attempt + 1)
             print(f"    ! {type(e).__name__}: {str(e)[:120]}; retry in {wait}s", file=sys.stderr)
             time.sleep(wait)
     raise RuntimeError("model endpoint kept failing")
+
+
+CACHE = {"tokens": 0}  # cached prompt tokens of the task being run
+
+
+PINNED_HINT = ("\nFirst call quiver_find_tools once with the whole task. It returns the tools you need with "
+               "their input schemas. Then run each one with quiver_call(name, arguments).")
 
 
 def fn(name, desc, schema):
@@ -147,12 +158,30 @@ def run_task(world: World, cond: str, task: str, max_turns: int = 12):
                     "into your tool list.",
                     {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]})]
         sys_msg = SYSTEM + QUIVER_HINT
+        if cond == "pinned":
+            # Cache-invariant loading: the tool list never changes during the conversation,
+            # so the provider's cached prompt is never invalidated. Loaded tools arrive in
+            # the message stream with their schemas and are called through quiver_call.
+            tools = [
+                fn("quiver_find_tools", "Find every tool needed for a task. Describe the WHOLE task. Returns "
+                   "the tools with their input schemas; call them with quiver_call.",
+                   {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]}),
+                fn("quiver_call", "Call a tool that quiver_find_tools returned.",
+                   {"type": "object", "properties": {"name": {"type": "string"}, "arguments": {"type": "object"}},
+                    "required": ["name", "arguments"]}),
+            ]
+            sys_msg = SYSTEM + PINNED_HINT
     messages = [{"role": "system", "content": sys_msg}, {"role": "user", "content": task}]
     loaded: list[str] = []
-    guard = LoopGuard() if cond == "quiver" else None
+    CACHE["tokens"] = 0
+    guard = LoopGuard() if cond in ("quiver", "pinned") else None
     for turn in range(max_turns):
         resp = chat(messages, tools)
-        in_tok += (resp.get("usage") or {}).get("prompt_tokens", 0)
+        usage = resp.get("usage") or {}
+        in_tok += usage.get("prompt_tokens", 0)
+        # Prompt-cache hits, as the provider reports them (OpenAI and DeepSeek styles).
+        CACHE["tokens"] += int((usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+                               or usage.get("prompt_cache_hit_tokens") or usage.get("cached_tokens") or 0)
         msg = resp["choices"][0]["message"]
         calls = msg.get("tool_calls") or []
         messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls} if calls
@@ -169,19 +198,26 @@ def run_task(world: World, cond: str, task: str, max_turns: int = 12):
                 picks = world.planner.plan(args.get("task", task), max_tools=8)
                 new = [p.tool for p in picks if p.tool not in loaded]
                 loaded += new
-                tools += [world.tool_def(q) for q in new]  # append-only
-                out = json.dumps({"loaded": new, "tools": [{"name": q, "description": world.cat.get(q).one_line()}
-                                                            for q in [p.tool for p in picks]]})
+                if cond == "pinned":
+                    out = json.dumps([{"name": p.tool, "description": short_description(world.cat.get(p.tool)),
+                                       "input_schema": slim_schema(world.cat.get(p.tool).input_schema)}
+                                      for p in picks])
+                else:
+                    tools += [world.tool_def(q) for q in new]  # append-only
+                    out = json.dumps({"loaded": new, "tools": [{"name": q, "description": world.cat.get(q).one_line()}
+                                                                for q in [p.tool for p in picks]]})
             elif name == "search_tools":
                 hits = [k for k, _ in world.bm25.search(args.get("query", ""), 8, expand=False)]
                 out = json.dumps([{"name": q, "description": short_description(world.cat.get(q)),
                                    "input_schema": slim_schema(world.cat.get(q).input_schema)} for q in hits])
-            elif name == "call_tool":
+            elif name in ("call_tool", "quiver_call"):
                 q = args.get("name", "")
                 rec = world.cat.resolve(q)
                 if rec:
                     called.append(rec.qualified)
                     out = world.run_tool(rec.qualified, args.get("arguments") or {})
+                    if guard and (nudge := guard.check("t", rec.qualified, args.get("arguments") or {}, out, loaded)):
+                        out += "\n" + nudge
                 else:
                     wrong += 1
                     out = f"Unknown tool {q}"
@@ -242,7 +278,8 @@ def main():
                     return
                 ok = all(step_done(n, called) for n in need)
                 row = {"model": MODEL, "cond": cond, "task": task, "need": need, "called": called, "ok": ok,
-                       "wrong": wrong, "input_tokens": in_tok, "turns": turns, "ts": time.time()}
+                       "wrong": wrong, "input_tokens": in_tok, "cached_tokens": CACHE["tokens"], "turns": turns,
+                       "ts": time.time()}
                 f.write(json.dumps(row) + "\n")
                 f.flush()
                 print(f"[{cond}] {i + 1}/{len(tasks)} {'OK ' if ok else 'MISS'} tok={in_tok:6} {task[:60]}", flush=True)
@@ -265,7 +302,9 @@ def report(path: str, conds: list[str]) -> None:
         solved = sum(r["ok"] for r in rs) / len(rs)
         tok = sum(r["input_tokens"] for r in rs) / len(rs)
         turns = sum(r["turns"] for r in rs) / len(rs)
-        print(f"  {c:7} solved {solved:4.0%}   avg input tokens {tok:8.0f}   avg turns {turns:4.1f}")
+        cached = sum(r.get("cached_tokens", 0) for r in rs) / len(rs)
+        print(f"  {c:7} solved {solved:4.0%}   avg input tokens {tok:8.0f}   of which cached {cached:8.0f} "
+              f"({cached / tok if tok else 0:.0%})   uncached {tok - cached:8.0f}   avg turns {turns:4.1f}")
 
 
 if __name__ == "__main__":

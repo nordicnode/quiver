@@ -107,6 +107,7 @@ def main() -> None:
     ap.add_argument("--dense", default="snowflake/snowflake-arctic-embed-m", help="'none' for keyword-only")
     ap.add_argument("--max-dense-tools", type=int, default=4000)
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--sparse", action="store_true", help="also run keyword + learned sparse")
     args = ap.parse_args()
     ks = [int(k) for k in args.k.split(",")]
     for task in args.tasks.split(","):
@@ -129,6 +130,20 @@ def main() -> None:
             hy.build(recs)
             print(f"  (embedded {len(recs)} tools in {time.time() - t0:.0f}s)", file=sys.stderr)
             setups.append(("quiver hybrid planner", Planner(cat, hy)))
+            if args.sparse:
+                from quiver.retrieval.sparse import SparseIndex
+
+                hs = HybridRetriever(hy.dense, sparse=SparseIndex(cache_dir=str(Path(args.data) / "fe")))
+                hs.build(recs)
+                setups.append(("quiver hybrid + learned sparse", Planner(cat, hs)))
+        if args.sparse:
+            from quiver.retrieval.sparse import SparseIndex
+
+            sp = HybridRetriever(sparse=SparseIndex(cache_dir=str(Path(args.data) / "fe")))
+            t0 = time.time()
+            sp.build(recs)
+            print(f"  (sparse-encoded {len(recs)} tools in {time.time() - t0:.0f}s)", file=sys.stderr)
+            setups.append(("quiver keyword + learned sparse", Planner(cat, sp)))
         multi = sum(len(n) > 1 for _, n in queries)
         print(f"\n{task}: {len(queries)} requests ({multi} multi-tool), {len(recs)} tools")
         for label, planner in setups:

@@ -100,7 +100,7 @@ class Planner:
         self.floor = floor
         self.whole_lead = 1
         self.step_gate = 20
-        self.carry_app = True
+        self.carry_app = os.environ.get("QV_CARRY", "1") == "1"
         self.action_words = os.environ.get("QUIVER_ACTIONS", "hand")
         self.merge_steps = True
         self.whole_first = True

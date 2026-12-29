@@ -177,8 +177,13 @@ class LoadoutProxy:
         keep += [by_name[n] for n in loaded if n in by_name and by_name[n] not in keep]
         searchable = [t for t in tools if t not in keep]
         self.stats["deferred_tools"] += len(searchable)
-        names = ", ".join(t["name"] for t in searchable[:400])
-        out["tools"] = [self._search_tool(len(searchable), names)] + keep
+        # The search tool is the first thing in the prompt, so it must be byte-identical on
+        # every turn: it names every deferrable tool in the client's own order, loaded or
+        # not. Naming only what is still unloaded would change it after each load and throw
+        # away the provider's cached prompt every time.
+        deferrable = [t for t in tools if t.get("name") not in self.core and not ("type" in t and t.get("type") not in ("custom", None))]
+        names = ", ".join(t["name"] for t in deferrable[:400])
+        out["tools"] = [self._search_tool(len(deferrable), names)] + keep
         return out, searchable
 
     def _search_tool(self, n: int, names: str) -> dict[str, Any]:
@@ -186,7 +191,7 @@ class LoadoutProxy:
             "name": SEARCH_TOOL,
             "description": (
                 "Load the tools you need. Describe the WHOLE task in plain words, all its steps. "
-                f"{n} tools are available but not loaded yet, including: {names}"
+                f"{n} more tools can be loaded, including: {names}"
             )[:6000],
             "input_schema": {
                 "type": "object",

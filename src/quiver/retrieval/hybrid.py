@@ -16,10 +16,13 @@ from quiver.text import split_identifier
 
 class HybridRetriever:
     def __init__(
-        self, dense: DenseIndex | None = None, rrf_k: int = 20, depth: int = 120, reranker=None, rerank_depth: int = 25
+        self, dense: DenseIndex | None = None, rrf_k: int = 20, depth: int = 120, reranker=None, rerank_depth: int = 25,
+        sparse=None, doc_expander=None,
     ) -> None:
         self.bm25 = BM25Index()
+        self.bm25.doc_expander = doc_expander
         self.dense = dense
+        self.sparse = sparse  # learned sparse index (quiver.retrieval.sparse), optional
         self.reranker = reranker
         self.rerank_depth = rerank_depth
         self.rerank_weight = 1.0
@@ -30,12 +33,16 @@ class HybridRetriever:
     @property
     def mode(self) -> str:
         m = "hybrid" if self.dense else "bm25"
+        if self.sparse:
+            m += "+sparse"
         return m + "+rerank" if self.reranker else m
 
     def build(self, records: list[ToolRecord]) -> None:
         self.bm25.build(records)
         if self.dense:
             self.dense.build(records)
+        if self.sparse:
+            self.sparse.build(records)
         if self.reranker:
             self.reranker.build(records)
         # Exact-name bonus only for names specific enough to mean the tool itself: two words
@@ -51,6 +58,8 @@ class HybridRetriever:
         paths = [self.bm25.search(query, self.depth)]
         if self.dense:
             paths.append(self.dense.search(query, self.depth))
+        if self.sparse:
+            paths.append(self.sparse.search(query, self.depth))
         fused: dict[str, float] = {}
         for results in paths:
             for rank, (key, _score) in enumerate(results, start=1):
