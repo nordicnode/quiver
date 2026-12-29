@@ -369,3 +369,20 @@ def test_proxy_command_passes_allowed_origins_and_hosts(monkeypatch, tmp_path):
     assert guard.allowed_origins == {"https://mine.example"}
     assert {"quiver.lan", "box.local"} <= guard.allowed_hosts
     assert guard.refusal("POST", {"host": "box.local:8787", "content-type": "application/json"}) is None
+
+
+def test_proxy_uses_the_example_requests_quiver_expand_wrote(monkeypatch, tmp_path):
+    """The proxy indexes tools with the same cached example requests the gateway uses (#15)."""
+    import json as _json
+
+    from quiver.catalog import ToolRecord
+
+    home = tmp_path / "home"
+    home.mkdir()
+    rec = ToolRecord(server="slack", name="post_message", description="Post a message.", input_schema={})
+    (home / "expansions.json").write_text(_json.dumps({f"{rec.qualified}:x": ["announce it in the team channel"]}))
+    monkeypatch.setenv("QUIVER_HOME", str(home))
+    proxy, _ = _run_proxy_command(monkeypatch, tmp_path, ["--dense", ""])
+    records = [rec]
+    proxy.index._enrich(records)
+    assert records[0].expansions == ["announce it in the team channel"]

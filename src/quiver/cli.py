@@ -183,8 +183,14 @@ def cmd_proxy(args) -> None:
     res = ResilienceConfig(max_concurrency=args.max_concurrency or None, default_max_tokens=args.default_max_tokens,
                            fallbacks=fallbacks)
     cache_path = default_capability_cache() if args.capability_cache is None else args.capability_cache
+    from quiver.config import Settings
+    from quiver.expand import Expander
+
+    # Same example-request cache the gateway uses (written by `quiver expand`), so proxy search
+    # matches gateway search; tools without cached examples are indexed as they are.
+    expander = Expander(Settings().data_dir / "expansions.json")
     proxy = LoadoutProxy(upstream=upstream, openai_upstream=openai_upstream, core=args.core,
-                         max_tools=args.k, retriever_factory=factory, mode=mode,
+                         max_tools=args.k, retriever_factory=factory, mode=mode, enrich=expander.apply,
                          cache_breakpoints=not args.no_cache_breakpoints, resilience=res,
                          capabilities=CapabilityCache(cache_path or None))
     base = f"http://{args.host}:{args.port}"
