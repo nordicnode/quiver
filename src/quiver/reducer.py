@@ -27,6 +27,20 @@ from quiver.text import tokenize
 
 ALWAYS_KEEP = {"total", "total_count", "count", "next", "next_cursor", "cursor", "has_more", "truncated", "page"}
 BINARY_LIMIT = 64_000  # characters of base64
+MIN_BLOCK = 200  # a text block with less budget than this is left out rather than cut to a stub
+
+
+def _allot(sizes: list[int], budget: int) -> list[int]:
+    """Share ``budget`` across blocks fairly (water-filling): small blocks get what they need,
+    the rest split what is left. The allowances never sum to more than ``budget``."""
+    out = [0] * len(sizes)
+    remaining = budget
+    order = sorted(range(len(sizes)), key=lambda i: sizes[i])
+    for k, i in enumerate(order):
+        share = remaining // (len(sizes) - k)
+        out[i] = min(sizes[i], share)
+        remaining -= out[i]
+    return out
 
 
 @dataclass
@@ -203,13 +217,21 @@ class Reducer:
         policy = self.policy_for(tool)
         original = _dump(content) + (_dump(structured) if structured is not None else "")
         total = len(original)
-        texts = [c for c in content if c.get("type") == "text"]
-        budget = max(500, policy.budget_chars // max(1, len(texts))) if texts else policy.budget_chars
+        # The budget is for the whole result: text blocks share it, however many there are.
+        text_idx = [i for i, c in enumerate(content) if c.get("type") == "text"]
+        allowance = dict(zip(text_idx, _allot([len(content[i].get("text", "")) for i in text_idx],
+                                              policy.budget_chars), strict=True))
         out: list[dict[str, Any]] = []
         notes: list[str] = []
         cut = False
-        for block in content:
+        dropped = 0
+        for idx, block in enumerate(content):
             t = block.get("type")
+            budget = allowance.get(idx, policy.budget_chars)
+            if t == "text" and budget < len(block.get("text", "")) and budget < MIN_BLOCK:
+                dropped += 1
+                cut = True
+                continue
             if t == "text":
                 text = block.get("text", "")
                 parsed: Any = None
@@ -248,6 +270,8 @@ class Reducer:
             else:
                 out.append(block)
 
+        if dropped:
+            notes.append(f"{dropped} more text block(s) left out")
         new_structured = structured
         if structured is not None:
             reduced, n = _reduce_json(structured, policy, policy.budget_chars)
