@@ -1,132 +1,211 @@
-# Quiver
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-wordmark-dark.svg">
+    <img src="docs/assets/logo-wordmark.svg" alt="Quiver" width="300">
+  </picture>
+</p>
 
-**Give your agent the right tools for the whole task, not all of them.**
+<p align="center">Give your AI agent the tools a task needs, not every tool you have.</p>
 
-Quiver is an MCP gateway. You put all your MCP servers behind it. Your agent sees five small
-meta-tools instead of hundreds of tool definitions, and Quiver loads exactly the tools a
-task needs: every step of it, chosen together.
+Quiver sits between an AI agent and your MCP tool servers. Every tool you connect adds its
+description to the model's prompt, so a large setup makes each request bigger, costs more,
+and gives the model more chances to pick the wrong tool. Quiver works out which few tools the
+whole task needs, loads only those, and keeps long tool results short.
 
-Most gateways do one search on what the agent typed and return the top hits. Multi-step
-tasks break that, because the request is about several things at once ("read the CI logs,
-fix the file, open a PR, tell Slack"). Quiver plans the whole task.
-
-## Results
-
-On a fresh blind set of 30 multi-step tasks (written before the changes it measures), Quiver
-v0.3.1 puts every needed tool in a 5-tool loadout **90%** of the time; plain keyword search
-manages 53%. On the public ToolRet benchmark's ToolBench catalog (13,862 tools, never tuned
-on) it also beats plain search (36.5% vs 33.0% at 5 tools). See
-[docs/BENCHMARKS.md](docs/BENCHMARKS.md).
-
-### Earlier blind set (v0.2)
-
-25 multi-step tasks over a 66-tool demo fleet. The tasks were written and committed before
-any v0.2 tuning, and measured once on the frozen config (`src/quiver/evals_blind.py`).
-"Complete" means every tool the task needs is in the loadout, which is what decides whether
-an agent can finish.
-
-| Setup | complete @3 | complete @5 | complete @8 | recall @5 |
-|---|---|---|---|---|
-| Plain keyword search (what most gateways ship) | 36% | 48% | 52% | 63% |
-| Quiver v0.1 | 40% | 64% | 84% | 75% |
-| **Quiver v0.2** | **60%** | **88%** | **92%** | **95%** |
-| Quiver v0.2, keyword-only (no model download) | 68% | 84% | 92% | 91% |
-
-End to end with a real (free) model on the same blind tasks, Quiver solved 87%, the same as
-giving the model all 64 tools, using 62% fewer input tokens. A typical search gateway
-solved 78%. On a second free model (Nemotron 3.5 Super), Quiver and all tools both solved 91% (79% fewer tokens), and a search gateway solved 96%, so accuracy gains over search are not consistent. Details and ablations are in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). These
-are small, synthetic sets: treat them as a regression suite, not a leaderboard. Reproduce with
-`quiver eval` and `python scripts/agent_eval.py`.
-
-## What makes it smart
-
-- **Whole-task planning.** Splits the request into steps, retrieves per step and for the
-  whole, then fills the loadout step by step so no step is left without a tool.
-- **Hybrid retrieval.** BM25 with field weights plus a local embedding model
-  (snowflake-arctic-embed-m via fastembed, no GPU), fused with reciprocal rank fusion.
-- **Example requests per tool.** An LLM writes ten everyday ways to ask for each tool
-  ("cancel tomorrow's standup" → `delete_event`). Cached and refreshed only when a tool
-  changes. This was the biggest single gain (+10 points at 5 tools on the dev set).
-- **App affinity.** "…in Slack", "the Jira ticket": tools of the app you name rank higher.
-  Each server's vocabulary is learned from the catalog automatically.
-- **Argument affordance.** URLs, emails, `#channels`, `PROJ-42`, "PR 87", file paths and
-  times in the request are matched to the parameters that take them.
-- **Prerequisite closure.** A write tool that needs an ID you didn't give (`event_id`,
-  `thread_ts`, `ref`) brings the read tool that produces it ("move my meeting" →
-  `list_events` + `update_event`).
-- **It learns you.** Local SQLite memory of what you ran for which request: learned
-  queries, tools that go together, what usually comes next. Scoped per project, so your
-  game repo and your store repo each warm-start with their own favourites. No telemetry.
-- **Self-healing calls.** Wrong tool name → Quiver finds the intended tool, loads it and
-  says so. Missing arguments → the exact schema, plus which tool produces the missing ID.
-  Upstream errors come back with the schema attached.
-- **Pipelines (safe code mode).** `quiver_pipeline` runs several calls in one round trip
-  and wires outputs into inputs (`"$1.result.0.event_id"`). Only the last result comes
-  back. No code execution, so nothing to sandbox.
-- **Result trimming.** Big results are cut to a budget with a summary and a handle;
-  `quiver_result` pages or greps the full copy.
-- **Safety screen.** Tool descriptions are checked for prompt-injection patterns ("ignore
-  previous instructions", hidden `<IMPORTANT>` blocks, reading `~/.ssh`); high-risk tools
-  are blocked.
-- **Cache-friendly.** The loadout only ever grows during a session (append-only), so model
-  prompt caches stay valid. Clients without `list_changed` can call any tool via
-  `quiver_call`.
+It works as an MCP server for apps like Claude Desktop and Cursor, and as a model proxy for
+models that have no tool search of their own, such as DeepSeek or a model running on your
+machine.
 
 ## Quick start
 
+Quiver needs Python 3.12 or newer. It is not on PyPI yet, so install it from GitHub:
+
 ```bash
-pip install 'quiver-mcp[dense]'     # or plain quiver-mcp for keyword-only
-quiver init                          # writes quiver.yaml; add your servers
-quiver status                        # checks every server, runs the safety screen
-quiver expand                        # optional: example requests for every tool (free LLM by default)
-quiver search "fix the failing CI and tell #eng"   # see the loadout it would pick
-quiver serve                         # stdio MCP server; or --http 127.0.0.1:8765
+pip install "quiver-mcp[dense] @ git+https://github.com/nordicnode/quiver"
 ```
 
-Try it with no servers at all: `quiver search --demo "restart the web container and tell Slack"`.
+The `dense` extra adds a small local embedding model (CPU only) for better search. Leave it
+out for keyword search only.
 
-Client config (Claude Code, Cursor, VS Code, Cline, Zed, ...):
+Try it with no setup, using a built-in set of ten fake servers:
+
+```bash
+quiver search --demo "restart the web container and tell Slack"
+```
+
+### Use it as an MCP server
+
+```bash
+quiver init        # writes quiver.yaml; list your MCP servers in it
+quiver status      # connects to each server and checks its tools
+quiver serve       # runs Quiver over stdio (or: quiver serve --http 127.0.0.1:8765)
+```
+
+Then replace your servers in the app's config with Quiver alone. For Claude Desktop
+(`claude_desktop_config.json`) or Cursor (`.cursor/mcp.json`):
 
 ```json
-{ "mcpServers": { "quiver": { "command": "quiver", "args": ["serve", "-c", "/path/to/quiver.yaml"] } } }
+{
+  "mcpServers": {
+    "quiver": {
+      "command": "quiver",
+      "args": ["serve", "-c", "/home/you/quiver.yaml"]
+    }
+  }
+}
 ```
 
-### DeepSeek (and other Anthropic-format endpoints): the model proxy
+Use full paths here. If the app cannot find `quiver`, give the full path to the command too
+(`which quiver` prints it).
 
-DeepSeek supports deferred tool loading but leaves the search to the client. `quiver proxy`
-is that search engine, sitting between your client and the model:
+### Use it as a model proxy
+
+The proxy sits between your agent app and the model API. Your app keeps sending all of its
+tools; Quiver holds most of them back and gives the model a search tool, which Quiver answers
+itself. It speaks both the Anthropic format (`/v1/messages`) and the OpenAI format
+(`/v1/chat/completions`), and sends requests to DeepSeek unless you say otherwise.
 
 ```bash
-quiver proxy --port 8787             # upstream defaults to https://api.deepseek.com/anthropic
-export ANTHROPIC_BASE_URL=http://127.0.0.1:8787
+quiver proxy --port 8787
 ```
 
-It marks the client's tools `defer_loading`, adds one search tool, answers the model's
-searches itself with `tool_reference` blocks, and returns the first real answer. The client
-sees nothing different, and the prompt cache survives because loading is append-only.
+Point your app at it and keep using your DeepSeek key. Quiver passes the key through.
 
-## Meta-tools
+```bash
+# Apps that use the Anthropic format, such as Claude Code
+export ANTHROPIC_BASE_URL=http://127.0.0.1:8787
+export ANTHROPIC_AUTH_TOKEN=$DEEPSEEK_API_KEY
 
-| Tool | What it does |
-|---|---|
-| `quiver_find_tools(task)` | Plans and loads the tools for the whole task |
-| `quiver_call(tool, arguments)` | Calls any tool by name (for clients that don't refresh lists) |
-| `quiver_pipeline(steps)` | Several calls in one go, with output wiring |
-| `quiver_result(handle, offset, grep)` | Pages or searches a trimmed result |
-| `quiver_catalog(server)` | Lists servers and tools, with health |
+# Apps that use the OpenAI format
+export OPENAI_BASE_URL=http://127.0.0.1:8787/v1
+export OPENAI_API_KEY=$DEEPSEEK_API_KEY
+```
 
-`expose: meta` keeps only these; `expose: all` passes everything through (for comparison).
+For a local model with an OpenAI-compatible server (Ollama in this example):
+
+```bash
+quiver proxy --openai-upstream http://localhost:11434/v1
+```
+
+The proxy has three ways to add the tools it finds (`--mode`):
+
+| Mode | What it does | When it is used |
+|---|---|---|
+| `native` | Uses the provider's own deferred tool loading | DeepSeek and Anthropic, Anthropic format |
+| `pinned` | Keeps the tool list fixed and runs found tools through one dispatcher tool, so the provider's prompt cache keeps working | Everything else, and always for the OpenAI format |
+| `inline` | Adds found tools to the tool list | Only when you ask for it; each addition invalidates the prompt cache |
+
+The default, `auto`, picks between `native` and `pinned` for you.
+
+The proxy also deals with unreliable providers. It caps output length when the app sets no
+limit, cuts off a reply that starts repeating itself, retries failed requests with backoff
+(and waits as long as the provider's `Retry-After` asks), queues requests when you set
+`--max-concurrency`, and switches to `--fallback` providers when one keeps failing.
+`http://127.0.0.1:8787/quiver/stats` shows what it has done.
+
+## How it works
+
+1. You list your MCP servers once. Quiver connects to all of them, and your agent connects
+   only to Quiver.
+2. At the start of a task, the agent describes the whole task in plain words. Quiver splits it
+   into steps and picks tools for every step, not just the first.
+3. To pick, it combines keyword and meaning-based search, the app you name ("in Slack"),
+   values in the request (`PROJ-42`, a URL, a `#channel`), and tools that supply an ID another
+   tool needs ("move my meeting" also loads the tool that lists meetings).
+4. Only those tools are added, and the list only grows during a conversation, so the model
+   provider can reuse its cached copy of the prompt.
+5. Long results are trimmed to a summary with a handle the agent can page through. Quiver
+   also remembers, on your machine, which tools you use for which kind of request.
+
+The details are in [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
+
+## Benchmarks
+
+All numbers below were measured on this repo's benchmarks. The task sets are small, so read
+them as a guide, not a leaderboard. Full tables and method: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+**Real agents, 28 unseen tasks, DeepSeek V4 Flash.** A model worked through 28 multi-step
+tasks, written before any tuning, against a set of fake tool servers. We count a task as
+solved when the model called every tool it needed.
+
+<p align="center">
+  <img src="docs/assets/bench-tokens.svg" alt="Average input tokens per task: Quiver 12,173, tool-search gateway 20,719, all tools in the prompt 40,354" width="720">
+</p>
+
+| Setup | Tasks solved | Input tokens per task (average) | Turns (average) |
+|---|---|---|---|
+| Quiver | 86% | 12,173 | 6.8 |
+| All tools in the prompt | 82% | 40,354 | 6.5 |
+| Plain tool-search gateway | 86% | 20,719 | 8.0 |
+
+With 28 tasks, one task is worth about 3.6 points, so accuracy is a tie. The result is the
+token count: Quiver used about 3.3 times fewer input tokens than loading every tool.
+
+**Earlier runs, 23 tasks, two free models.** The same kind of test on an older task set.
+
+| Model | Setup | Tasks solved | Input tokens per task (average) |
+|---|---|---|---|
+| Nemotron (free) | Quiver | 91% | 11.3k |
+| | All tools | 91% | 53.5k |
+| | Tool-search gateway | 96% | 8.0k |
+| free-ai | Quiver | 87% | 13.4k |
+| | All tools | 87% | 35.7k |
+| | Tool-search gateway | 78% | 11.2k |
+
+Quiver always used far fewer tokens than loading every tool. Against a plain search gateway
+the picture is mixed: with Nemotron, search solved one more task and used fewer tokens.
+
+**Finding the right tools on an outside benchmark.** ToolRet's ToolBench set has 200 requests
+over 13,862 tools, written by other people, and Quiver was never tuned on it. The table shows
+how often every tool a request needs was among the top 5 or top 10 results.
+
+| Search | All needed tools in top 5 | All needed tools in top 10 |
+|---|---|---|
+| Quiver | 36.5% | 47.0% |
+| Plain keyword search (BM25) | 33.0% | 45.0% |
+
+Results on other outside sets, some better and some even, are in
+[docs/BENCHMARKS.md](docs/BENCHMARKS.md#outside-benchmark-toolret).
+
+**Prompt caching.** In pinned mode the tool list never changes during a conversation, so the
+provider's prompt cache keeps working. In one DeepSeek session we watched, about 90 to 98% of
+each turn's input was served from cache. That figure comes from the provider's dashboard for
+a single session, not from a controlled benchmark.
+
+To reproduce:
+
+```bash
+python scripts/agent_eval.py --tasks blind3     # agent runs; set AGENT_BASE_URL, AGENT_MODEL, AGENT_API_KEY
+python scripts/toolret_eval.py --data .cache/toolret --tasks toolbench --limit 200 --dense none
+quiver eval                                     # built-in tool-finding benchmark
+```
 
 ## Configuration
 
-See `quiver init`. Servers can be stdio (`command`, `args`, `env`), Streamable HTTP
-(`url`, `headers`) or in-process. `${VAR}` is expanded from the environment. Data lives in
-`~/.quiver` (`QUIVER_HOME`); `QUIVER_PROJECT` names the project profile.
+`quiver init` writes a commented `quiver.yaml`. Servers can be local commands (`command`,
+`args`, `env`) or remote (`url`, `headers`), and `${VAR}` is read from your environment. Every
+setting, environment variable and proxy flag is listed in
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
-## Status
+## Limitations
 
-v0.2, alpha. See [STATUS.md](STATUS.md) for what's done, what's next, and known limits.
+- Quiver is early, alpha software. Expect changes.
+- The benchmarks use fake tool servers and a few dozen tasks. It has not yet been measured on
+  a large set of real servers.
+- The request-splitting rules and word lists are English only.
+- The proxy waits for the model's full answer before passing it on, so your app gets the reply
+  all at once rather than word by word.
+- The proxy only manages the tools your app sends, and only steps in when a request has 12 or
+  more tools.
+- Fallback providers must use the same format (Anthropic or OpenAI) as the request.
+- In pinned mode, the proxy keeps its record of each conversation in memory. After a restart,
+  each conversation misses the cache once.
+- `quiver expand` uses a free shared model by default, which may log what it receives. It only
+  sends tool names and descriptions, never your data. Set `QUIVER_LLM_BASE_URL`,
+  `QUIVER_LLM_MODEL` and `QUIVER_LLM_API_KEY` to use your own.
+
+What has been done and what is next: [STATUS.md](STATUS.md).
 
 ## License
 
-Apache-2.0
+Apache-2.0. See [LICENSE](LICENSE).

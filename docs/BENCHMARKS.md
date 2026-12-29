@@ -5,6 +5,32 @@ shell, Slack, Postgres, browser, calendar, Jira, Sentry, Docker), 66 tools, with
 modelled on the real servers, near-duplicates included. Small and synthetic: use it as a
 regression suite, not a leaderboard.
 
+## Agent benchmark: DeepSeek V4 Flash (blind set 3)
+
+`python scripts/agent_eval.py --tasks blind3`, with the model set through `AGENT_BASE_URL`,
+`AGENT_MODEL` and `AGENT_API_KEY`. Blind set 3 was written before tuning. Tasks that need the
+shell server are left out (as in section 2 below), which leaves 28. Same model, same fake
+servers, three setups (defined in section 2). Raw rows: `evals/agent_blind3_deepseek.jsonl`.
+
+| Setup | Solved | Avg input tokens per task | Avg turns |
+|---|---|---|---|
+| all tools | 82% (23/28) | 40,354 | 6.5 |
+| search gateway | 86% (24/28) | 20,719 | 8.0 |
+| **Quiver** | **86% (24/28)** | **12,173** | **6.8** |
+
+With 28 tasks, one task is about 3.6 points, so the accuracy differences are within one task:
+call it a tie. The token difference is the result: Quiver used about 3.3x fewer input tokens
+than all tools and about 1.7x fewer than the search gateway, which also needed more turns.
+
+## Prompt cache in pinned mode (observation, not a benchmark)
+
+In pinned mode the tools array sent to the provider never changes during a conversation, so
+the provider's prompt cache keeps matching. In one observed DeepSeek session through the proxy,
+the provider's usage dashboard showed about 90 to 98% of each turn's input served from cache.
+This was read off the dashboard for one session, not measured in a controlled run. The
+offline stub benchmark (no real model) in [STATUS.md](../STATUS.md) is the controlled
+counterpart.
+
 ## v0.3.1 headline (blind set 3)
 
 Blind set 3 (30 tasks, `evals_blind3.py`) was written and committed before any v0.3 change

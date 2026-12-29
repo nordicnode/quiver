@@ -1,0 +1,134 @@
+# How Quiver works
+
+This page covers the internals: how tools are found, what the agent sees, how the model
+proxy loads tools, and what the proxy does when a provider misbehaves. For setup, see the
+[README](../README.md). For numbers, see [BENCHMARKS.md](BENCHMARKS.md).
+
+## Finding the tools for a task
+
+Most gateways run one search on what the agent typed and return the top hits. Multi-step
+tasks break that, because one request is about several things at once ("read the CI logs,
+fix the file, open a PR, tell Slack"). Quiver plans the whole task instead.
+
+- **Whole-task planning.** The request is split into steps. Quiver retrieves tools per step
+  and for the request as a whole, then fills the loadout step by step so no step is left
+  without a tool. Detail fragments ("with the logs attached") are merged into their step,
+  and a step must fit the whole request to count.
+- **Hybrid retrieval.** BM25 with field weights and an everyday-words lexicon, plus a local
+  embedding model (snowflake-arctic-embed-m via fastembed, CPU only), fused with reciprocal
+  rank fusion (k=20). Without the `dense` extra, Quiver runs keyword-only. An optional
+  cross-encoder reranker exists but is off by default: it gave no gain once example requests
+  were on and was about 6x slower on CPU.
+- **Example requests per tool.** `quiver expand` has an LLM write ten everyday ways to ask for
+  each tool ("cancel tomorrow's standup" for `delete_event`). They are cached by tool
+  fingerprint and only regenerated when a tool changes. This was the largest single gain on
+  the dev set (+10 points at 5 tools).
+- **App affinity.** "...in Slack", "the Jira ticket": tools of the app you name rank higher.
+  Each server's vocabulary is learned from the catalog. A literal only one app uses
+  (`#design`, `PAY-12`) implies that app. App words inside file names or URLs
+  (`docker-compose.yml`) do not count.
+- **Argument affordance.** URLs, emails, `#channels`, `PROJ-42`, "PR 87", file paths and times
+  in the request are matched to the parameters that take them.
+- **Prerequisite closure.** A write tool that needs an ID you did not give (`event_id`,
+  `thread_ts`, `ref`) brings in the read tool that produces it, so "move my meeting" loads
+  `list_events` as well as `update_event`. It knows common ID aliases and falls back to
+  description overlap.
+- **Usage memory.** A local SQLite store records what you ran for which request: learned
+  queries, tools that go together, what usually comes next. It is scoped per project
+  (`QUIVER_PROJECT`, or the folder name), so each repo warm-starts with its own favourites.
+  Nothing leaves your machine.
+
+## What the agent sees (`quiver serve`)
+
+With `expose: loadout` (the default), the agent's tool list starts with Quiver's meta-tools.
+Tools found for a task are appended in a stable order. The list only grows during a session,
+so a provider's prompt cache stays valid. Clients that honour `list_changed` see new tools
+appear; others call them through `quiver_call`.
+
+| Tool | What it does |
+|---|---|
+| `quiver_find_tools(task)` | Plans and loads the tools for the whole task |
+| `quiver_call(tool, arguments)` | Calls any tool by name (for clients that don't refresh their tool list) |
+| `quiver_pipeline(steps)` | Several calls in one round trip, wiring outputs into inputs (`"$1.result.0.event_id"`); only the last result comes back. No code runs, so there is nothing to sandbox |
+| `quiver_result(handle, offset, grep)` | Pages through or searches a trimmed result |
+| `quiver_catalog(server)` | Lists servers and tools, with health |
+
+`expose: meta` shows only these tools. `expose: all` passes every upstream tool through, for
+comparison and debugging.
+
+Other gateway behaviour:
+
+- **Self-healing calls.** A wrong tool name is matched to the intended tool, which is loaded
+  and named in the reply. Missing arguments come back with the exact schema and the tool that
+  produces the missing ID. Upstream errors come back with the schema attached.
+- **Result trimming.** Results over `result_budget_chars` are cut to a summary plus a handle
+  for `quiver_result`. Per-tool `policies` can keep only chosen fields.
+- **Read-only memo.** An identical call (same canonical arguments) of a read-only tool within
+  `memo_ttl_s` (default 60 s) in one session returns the remembered result with a note.
+  Read-only means the server's `readOnlyHint` when it gives one, otherwise a read-verb check
+  on the name. Any other call clears the session's memo; errors are never stored.
+- **Loop guard.** The model is told when it repeats an identical call or hammers one tool.
+- **Safety screen.** Tool descriptions are checked for prompt-injection patterns ("ignore
+  previous instructions", hidden `<IMPORTANT>` blocks, reading `~/.ssh`). High-risk tools are
+  blocked; `quiver status` lists the findings.
+
+## The model proxy (`quiver proxy`)
+
+The proxy sits between an agent app and the model API rather than between the agent and its
+MCP servers. It serves `/v1/messages` (Anthropic format) and `/v1/chat/completions` (OpenAI
+format). When a request carries 12 or more tools, the proxy keeps all but the `--core` tools
+out of the prompt, adds one search tool, answers the model's searches itself with the Quiver
+planner, and returns the first real answer. The client never sees the search turns. Requests
+with fewer tools pass straight through.
+
+Three ways to load what the search found (`--mode`):
+
+- **native**: tools are marked `defer_loading` and loaded with `tool_reference` blocks. Works
+  with providers that support deferred loading in the Anthropic format (DeepSeek,
+  anthropic.com); the provider keeps the prompt cache valid. In this mode the proxy also adds
+  `cache_control` breakpoints (never more than four counting the client's own; turn off with
+  `--no-cache-breakpoints`).
+- **pinned**: the tools array sent upstream never changes. It holds the search tool, a
+  `quiver_call(name, arguments)` dispatcher and the core tools. Found tools arrive as slim
+  schemas in the message stream. Each `quiver_call` is validated against the real tool's JSON
+  Schema; a bad call gets the errors and the schema and is retried inside the proxy. The
+  client only ever sees normal calls of its real tools. A content-addressed ledger remembers
+  exactly what the upstream saw, hidden search turns included, so the next turn is replayed
+  byte for byte and the prompt cache keeps hitting. This is the mode for providers without
+  deferred loading, local models, and every `/chat/completions` endpoint.
+- **inline**: found tools are appended to the tools array. Explicit only, because it costs a
+  full prompt-cache rewrite on every load.
+
+`auto` (the default) picks native for DeepSeek and anthropic.com Anthropic-format upstreams and
+pinned everywhere else; `/chat/completions` always uses pinned. Tools are serialised
+canonically (sorted keys, core tools sorted by name), so equal catalogs give equal bytes.
+
+## Proxy resilience
+
+- The upstream is always streamed and read back into one message, with separate timeouts for
+  connecting, the first byte, gaps between chunks, and the whole request.
+- **Retries** use exponential backoff with jitter and honour `Retry-After` and
+  `retry-after-ms`. A 429 is treated as a concurrency limit (short wait) when the provider's
+  rate-limit headers show quota left or its error names concurrency, otherwise as a rate
+  limit (long wait, or until the reset header). 5xx, 408, timeouts and dropped streams are
+  retried; other 4xx are not. Nothing is retried once output has been handed on.
+- **Concurrency queue.** `--max-concurrency N` caps requests in flight per upstream; the rest
+  wait in the proxy instead of failing at the provider.
+- **Circuit breaker and fallbacks.** After 5 failed attempts an upstream is skipped for 30 s,
+  then tried again with one request. `--fallback` (Anthropic format) and `--openai-fallback`
+  (OpenAI format) name upstreams to use meanwhile. Fallbacks must speak the same format as the
+  request.
+- **Output cap.** `--default-max-tokens` (8192) applies when the client sets no limit.
+- **Repetition stop.** A rolling 32-character n-gram check over the last 6,000 characters stops
+  a reply that starts repeating itself (threshold 0.85). The reply is trimmed to one copy of
+  the loop and marked as stopped by length, with `quiver.stopped: repetition`. On this repo's
+  own prose, code and JSON the ratio peaks at 0.53, so normal output is not cut; sentence and
+  paragraph loops trip after about 1,500 characters.
+- **Stats.** `GET /quiver/stats` returns counters: requests, searches, tokens in and from
+  cache, retries, aborts, breaker trips, fallbacks, timeouts, upstream errors and queued
+  requests.
+
+## Research notes
+
+Measurements, ablations and the outside benchmark are in [BENCHMARKS.md](BENCHMARKS.md). The
+running changelog, with decisions and their reasons, is in [STATUS.md](../STATUS.md).

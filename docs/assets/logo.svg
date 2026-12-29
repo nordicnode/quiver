@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-12.5 1.3 128 128" width="128" height="128" role="img" aria-label="Quiver logo">
+  <title>Quiver</title>
+  <defs>
+    <!-- one arrow, upright, nock at y=0, shaft running down into the quiver -->
+    <g id="arrow">
+      <rect x="-2.25" y="0" width="4.5" height="84" rx="2.25" fill="#4263EB"/>
+      <path d="M-2 8 L-9 2 L-9 14 L-2 20 Z" fill="#F59F00"/>
+      <path d="M2 8 L9 2 L9 14 L2 20 Z" fill="#F59F00"/>
+    </g>
+  </defs>
+  <g transform="rotate(-16 64 74)">
+    <use href="#arrow" transform="translate(64 98) rotate(-20) translate(0 -88)"/>
+    <use href="#arrow" transform="translate(64 98) rotate(20) translate(0 -88)"/>
+    <use href="#arrow" transform="translate(64 98) translate(0 -94)"/>
+    <!-- quiver body: slightly tapered tube, rounded foot -->
+    <path d="M47 60 H81 L79 116 Q78.7 124 70.7 124 H57.3 Q49.3 124 49 116 Z" fill="#4263EB"/>
+    <!-- rim and strap band -->
+    <rect x="44" y="53" width="40" height="10" rx="5" fill="#F59F00"/>
+    <path d="M47.9 86 H80.1 L79.9 92 H48.1 Z" fill="#F59F00"/>
+  </g>
+</svg>
