@@ -115,6 +115,18 @@ def _strs(d: dict, key: str, where: str) -> list[str]:
     return [str(x) for x in v]
 
 
+def _inherit(spec: dict, where: str) -> bool | list[str] | None:
+    v = spec.get("inherit_env")
+    if v is None:
+        return None
+    if isinstance(v, list):
+        return _strs(spec, "inherit_env", where)
+    try:
+        return _bool(spec, "inherit_env", where, True)
+    except ConfigError:
+        raise ConfigError(f"{where}.inherit_env must be true, false or a list of variable names") from None
+
+
 def _map(d: dict, key: str, where: str) -> dict[str, Any]:
     v = d.get(key)
     if v is None:
@@ -143,6 +155,10 @@ class ServerConfig:
     url: str | None = None
     headers: dict[str, str] = field(default_factory=dict)
     enabled: bool = True
+    # What a stdio server inherits from Quiver's environment (see quiver.environment): None is
+    # the SDK's minimal set plus proxy/CA/registry settings; False the minimal set; True
+    # everything; a list adds those names to the default.
+    inherit_env: bool | list[str] | None = None
     # In-process server object (tests and embedding only).
     instance: Any = None
 
@@ -239,6 +255,7 @@ def load_config(path: str | Path | None) -> Config:
                 url=_str(spec, "url", where),
                 headers=_str_map(spec, "headers", where),
                 enabled=_bool(spec, "enabled", where, True),
+                inherit_env=_inherit(spec, where),
             )
         )
     s = _map(raw, "settings", "config")

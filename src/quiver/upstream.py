@@ -10,6 +10,10 @@ which re-screens and re-checks every definition against its approval.
 from __future__ import annotations
 
 import logging
+import os
+import sys
+import threading
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Self
@@ -21,6 +25,7 @@ from mcp.shared.exceptions import ConnectionClosedError
 
 from quiver.catalog import ToolRecord
 from quiver.config import ServerConfig
+from quiver.environment import server_environment
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +40,7 @@ class Upstream:
     state: str = "starting"  # starting | ready | down | stopped
     connects: int = 0  # successful connections so far (1 + reconnects)
     listening: bool = False  # a subscriptions/listen stream for tool changes is open
+    stderr: StderrTail | None = field(default=None, repr=False)  # stdio servers only
     _lost: anyio.Event | None = field(default=None, repr=False)
 
     @property
@@ -56,12 +62,70 @@ class Upstream:
             self._lost.set()
 
 
-def _target(cfg: ServerConfig) -> Any:
+class StderrTail:
+    """The last lines a stdio server wrote to stderr, still passed through to Quiver's own
+    stderr. Read by a thread from a pipe, so a server that floods it never blocks."""
+
+    def __init__(self, name: str, keep: int = 40, sink: Any = None) -> None:
+        self.name = name
+        self.lines: deque[str] = deque(maxlen=keep)
+        self.sink = sink if sink is not None else sys.stderr
+
+    def open(self) -> Any:
+        r, w = os.pipe()
+        threading.Thread(target=self._pump, args=(r,), name=f"stderr-{self.name}", daemon=True).start()
+        return os.fdopen(w, "w")
+
+    def _pump(self, fd: int) -> None:
+        with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                self.lines.append(line.rstrip("\n"))
+                try:
+                    self.sink.write(line)
+                    self.sink.flush()
+                except (OSError, ValueError):
+                    pass  # our own stderr is gone (shutdown): keep the tail anyway
+
+    def tail(self, n: int = 12, limit: int = 1500) -> str:
+        text = "\n".join(list(self.lines)[-n:])
+        return text[-limit:]
+
+
+class _StdioTransport:
+    """stdio_client with the server's stderr captured (StderrTail) and its environment built
+    by quiver.environment."""
+
+    def __init__(self, cfg: ServerConfig, stderr: StderrTail) -> None:
+        self.params = StdioServerParameters(command=cfg.command, args=cfg.args, cwd=cfg.cwd,
+                                            env=server_environment(cfg.env, cfg.inherit_env))
+        self.stderr = stderr
+        self._cm = None
+        self._err = None
+
+    async def __aenter__(self):
+        from mcp.client.stdio import stdio_client
+
+        self._err = self.stderr.open()
+        self._cm = stdio_client(self.params, errlog=self._err)
+        try:
+            return await self._cm.__aenter__()
+        except BaseException:
+            self._err.close()
+            raise
+
+    async def __aexit__(self, *exc):
+        try:
+            return await self._cm.__aexit__(*exc)
+        finally:
+            self._err.close()  # the reader thread ends once the server's copy closes too
+
+
+def _target(cfg: ServerConfig, stderr: StderrTail | None = None) -> Any:
     match cfg.kind:
         case "inprocess":
             return cfg.instance
         case "stdio":
-            return StdioServerParameters(command=cfg.command, args=cfg.args, env=cfg.env or None, cwd=cfg.cwd)
+            return _StdioTransport(cfg, stderr or StderrTail(cfg.name))
         case "http":
             if not cfg.headers:
                 return cfg.url
@@ -151,7 +215,7 @@ class UpstreamPool:
                 await ev.wait()
         for up in self.upstreams.values():
             if up.client is None and up.error is None:
-                up.error = f"did not start within {self.start_timeout_s:.0f}s"
+                up.error = describe_failure(None, up.stderr, f"did not start within {self.start_timeout_s:.0f}s")
         self._serving = True
         return self
 
@@ -173,7 +237,9 @@ class UpstreamPool:
             changes_in, changes_out = anyio.create_memory_object_stream[None](1)
             was_serving = False
             try:
-                client = Client(_target(up.config), raise_exceptions=up.config.kind == "inprocess",
+                if up.config.kind == "stdio" and up.stderr is None:
+                    up.stderr = StderrTail(up.name)
+                client = Client(_target(up.config, up.stderr), raise_exceptions=up.config.kind == "inprocess",
                                 message_handler=self._handler(up, changes_in))
                 async with client:
                     old = _fingerprints(up.tools)
@@ -195,7 +261,7 @@ class UpstreamPool:
                         tg.cancel_scope.cancel()
             except Exception as e:  # one broken server must not take the gateway down
                 if up.error is None or up.state != "down":
-                    up.error = f"{type(e).__name__}: {e}"
+                    up.error = describe_failure(e, up.stderr)
             finally:
                 up.client = None
                 changes_in.close()
@@ -335,6 +401,29 @@ async def _probe(client: Client) -> None:
         await client.session.send_discover(version)
     else:
         await client.session.send_ping()
+
+
+def root_causes(e: BaseException) -> list[BaseException]:
+    """The leaf exceptions of an exception group (TaskGroup failures), cancellations left out."""
+    if isinstance(e, BaseExceptionGroup):
+        out = [x for sub in e.exceptions for x in root_causes(sub)]
+        return out or [e]
+    if not isinstance(e, Exception):  # cancellation and other control flow
+        return []
+    return [e]
+
+
+def describe_failure(e: BaseException | None, stderr: StderrTail | None, what: str = "") -> str:
+    """One readable line for an upstream that failed: the real cause, not "unhandled errors
+    in a TaskGroup", and the end of what the server wrote to stderr."""
+    parts = [what] if what else []
+    if e is not None:
+        causes = root_causes(e) or [e]
+        parts.append("; ".join(dict.fromkeys(f"{type(c).__name__}: {c}".rstrip(": ") for c in causes)))
+    tail = stderr.tail() if stderr else ""
+    if tail:
+        parts.append(f"server stderr (last lines):\n{tail}")
+    return " | ".join(parts) or "failed"
 
 
 def _poke(changes: Any) -> None:

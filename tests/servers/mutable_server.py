@@ -15,6 +15,11 @@ def echo(text: str) -> str:
     return text
 
 
+@s.tool(name="env_names", description="Names of this process's environment variables.")
+def env_names() -> list[str]:
+    return sorted(os.environ)
+
+
 @s.tool(name="die", description="Exit the process at once.")
 def die() -> str:
     os._exit(1)
