@@ -71,8 +71,16 @@ def _norm(v: list[float]) -> list[float]:
 
 
 class DenseIndex:
-    def __init__(self, embedder: Embedder, cache_path: Path | None = None) -> None:
+    def __init__(self, embedder: Embedder, cache_path: Path | None = None, multi: bool = False,
+                 multi_weight: float = 0.5) -> None:
         self.embedder = embedder
+        # Multi-vector mode: besides the tool's own text, every example request is embedded
+        # on its own, and a request scores a tool by its closest example (max-sim). One
+        # blended vector averages away the specific ways people ask; separate vectors keep them.
+        self.multi = multi
+        self.multi_weight = multi_weight
+        self._ex_matrix = None
+        self._ex_owner = None
         self.cache_path = cache_path
         self._keys: list[str] = []
         self._vecs: list[list[float]] = []
@@ -106,6 +114,27 @@ class DenseIndex:
             self._matrix = np.asarray(self._vecs, dtype="float32") if self._vecs else None
         except ImportError:
             self._matrix = None
+        if self.multi and self._matrix is not None:
+            import numpy as np
+
+            texts, owners = [], []
+            for i, r in enumerate(records):
+                for ex in r.expansions:
+                    texts.append(ex)
+                    owners.append(i)
+            ex_cache = {k: v for k, v in cache.items() if k.startswith("ex:")}
+            todo = [t for t in dict.fromkeys(texts) if f"ex:{model}:{t}" not in ex_cache]
+            if todo:
+                many = getattr(self.embedder, "embed_queries", None)
+                # Example requests are queries, so they get the query side of the model.
+                vecs = many(todo) if many else [self.embedder.embed_query(t) for t in todo]
+                for t, v in zip(todo, vecs, strict=True):
+                    cache[f"ex:{model}:{t}"] = _norm(v)
+                if self.cache_path:
+                    self.cache_path.write_text(json.dumps(cache))
+            if texts:
+                self._ex_matrix = np.asarray([cache[f"ex:{model}:{t}"] for t in texts], dtype="float32")
+                self._ex_owner = np.asarray(owners)
 
     def prime(self, queries: list[str]) -> None:
         """Embed several queries in one batch (a plan searches the task and each step)."""
@@ -127,7 +156,15 @@ class DenseIndex:
         if self._matrix is not None:
             import numpy as np
 
-            sims = self._matrix @ np.asarray(q, dtype="float32")
+            qv = np.asarray(q, dtype="float32")
+            sims = self._matrix @ qv
+            if self._ex_matrix is not None:
+                ex = self._ex_matrix @ qv
+                best = np.full(len(self._keys), -1.0, dtype="float32")
+                np.maximum.at(best, self._ex_owner, ex)
+                has = best > -1.0
+                w = self.multi_weight
+                sims = np.where(has, (1 - w) * sims + w * best, sims)
             n = min(limit, len(self._keys))
             idx = np.argpartition(-sims, n - 1)[:n] if n < len(self._keys) else np.arange(len(self._keys))
             scored = [(self._keys[i], float(sims[i])) for i in idx]
