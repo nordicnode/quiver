@@ -1,0 +1,36 @@
+# Quiver real-server test config: 8 real servers, 56 tools, no auth needed.
+# Set QUIVER_TEST_DIR to a scratch dir containing: notes.txt, shop.db (orders table),
+# and a git repo at $QUIVER_TEST_DIR/quiver-repo (only needed for suite.py --e2e).
+# Python servers: pip install mcp-server-git mcp-server-fetch mcp-server-time
+#                 pip install mcp-server-sqlite 'mcp<2'   # sqlite server breaks on mcp>=2
+# Behind a proxy, npx servers also need HTTPS_PROXY/HTTP_PROXY/etc. listed in each
+# server's env: — Quiver/the SDK otherwise strips them and npx hangs to the 60s timeout.
+servers:
+  filesystem:
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "${QUIVER_TEST_DIR}"]
+  memory:
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-memory"]
+    env: { MEMORY_FILE_PATH: "${QUIVER_TEST_DIR}/memory.jsonl" }
+  thinking:
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-sequential-thinking"]
+  git:
+    command: mcp-server-git
+    args: ["--repository", "${QUIVER_TEST_DIR}/quiver-repo"]
+  fetch:
+    command: mcp-server-fetch
+  time:
+    command: mcp-server-time
+  sqlite:
+    command: mcp-server-sqlite
+    args: ["--db-path", "${QUIVER_TEST_DIR}/shop.db"]
+  deepwiki:
+    url: https://mcp.deepwiki.com/mcp
+
+settings:
+  expose: loadout
+  max_tools: 8
+  dense: { backend: none }   # use backend: fastembed for hybrid (needs quiver-mcp[dense])
+  result_budget_chars: 12000
