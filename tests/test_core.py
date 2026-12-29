@@ -19,7 +19,8 @@ def test_tokenize_splits_identifiers_and_stems():
 
 def test_qualify_is_provider_safe_and_bounded():
     q = qualify("my server", "do.thing")
-    assert q == "my-server__do-thing"
+    assert q.startswith("my-server__do-thing_") and q != qualify("my-server", "do-thing")
+    assert qualify("github", "list_issues") == "github__list_issues"  # safe names are unchanged
     long = qualify("s" * 40, "t" * 40)
     assert len(long) <= 64
     assert long == qualify("s" * 40, "t" * 40)  # stable

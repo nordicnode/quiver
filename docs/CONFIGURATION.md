@@ -49,10 +49,12 @@ servers:
     url: https://mcp.sentry.dev/mcp
     headers: { Authorization: "Bearer ${SENTRY_TOKEN}" }
     # enabled: false               # keep a server in the file but skip it
+    # inherit_env: [MY_VAR]        # stdio: extra variables to pass from Quiver's environment
 
 settings:
   expose: loadout                  # loadout (recommended) | meta | all
   max_tools: 8                     # tools loaded per search
+  max_per_server: 5                # at most this many slots per server, unless the task names it (default 60% of max_tools; 0: off)
   pinned: [github__get_me]         # tools that are always loaded
   dense: { backend: fastembed, model: snowflake/snowflake-arctic-embed-m }   # or backend: none
   result_budget_chars: 12000       # longer results are trimmed, with a handle to page through
@@ -61,6 +63,9 @@ settings:
   warm_start: 5                    # preload this many of the project's favourite tools
   policies:                        # per-tool result shaping
     github__list_issues: { fields: [number, title, state, user.login], max_items: 30 }
+  allow_flagged: [util__fmt@3f2a9c01]   # allow despite a HIGH safety finding (@: only that definition)
+  pin_definitions: true            # hold a tool whose definition changed since approved (quiver approve)
+  heartbeat_s: 30                  # liveness probe per upstream; dead ones reconnect with backoff
 
 proxy:                             # quiver proxy (flags and environment variables win)
   openai_upstream: https://api.your-provider.com/v1   # OpenAI-compatible API
@@ -68,8 +73,25 @@ proxy:                             # quiver proxy (flags and environment variabl
   mode: auto                       # auto | native | pinned | inline
 ```
 
-`${VAR}` and `${VAR:-default}` are expanded from the environment. Tool names are
-`<server>__<tool>`. `settings.project` and `settings.data_dir` override the two environment
+`${VAR}` is expanded from the environment; an unset variable is an error that names where it
+is used (a disabled server's variables need not be set). `${VAR:-default}` uses the default
+when VAR is unset or empty, `${VAR-default}` only when unset. Values are type-checked.
+Tool names are `<server>__<tool>`; a server name can't contain `__`. A tool whose name has
+characters outside `[A-Za-z0-9_-]` gets a short hash suffix, so two tools never share a name.
+
+**What a stdio server inherits.** The MCP SDK gives a stdio server only a minimal
+environment (HOME, PATH, SHELL, TERM, USER, LOGNAME), so secrets in your shell don't reach
+every server. Quiver adds back how to reach the network, never tokens: proxy settings
+(`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, lowercase too, `npm_config_*proxy`),
+certificate authorities (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`,
+`CURL_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `NODE_USE_SYSTEM_CA`, `PIP_CERT`, `GIT_SSL_CAINFO`,
+`npm_config_cafile`), package registries (`npm_config_registry`, `PIP_INDEX_URL`,
+`PIP_EXTRA_INDEX_URL`, `UV_INDEX_URL`) and `TMPDIR`/`TMP`/`TEMP`, `LANG`, `LC_ALL`,
+`LC_CTYPE`, `TZ`. Per server, `inherit_env: false` keeps only the minimal set,
+`inherit_env: [NAME, ...]` adds names, and `inherit_env: true` passes everything (secrets
+included). The server's `env:` applies on top. When a server fails to start or times out,
+`quiver status` shows the real error and the last lines it wrote to stderr (which still go
+to Quiver's stderr as before). `settings.project` and `settings.data_dir` override the two environment
 variables below.
 
 | Setting | What `expose` means |

@@ -18,6 +18,12 @@ turns and wrong-tool calls. The model is any OpenAI-compatible endpoint; the
 default is a free, keyless one (Kilo AI Gateway), so anyone can reproduce the run.
 
     python scripts/agent_eval.py --conditions all,quiver --tasks blind --limit 10
+
+Every row records its run config (model, endpoint, task set, retriever, turn and search
+limits, git commit) and its hash. Resuming skips only rows of the same run config, and the
+report counts only that run's rows for that run's tasks, so runs with another task set,
+retriever or code version never mix into the numbers. Rows written before this have no run
+key and are ignored.
 """
 
 from __future__ import annotations
@@ -46,6 +52,8 @@ from quiver.retrieval.hybrid import HybridRetriever
 BASE = os.environ.get("AGENT_BASE_URL", "https://ai-gateway.kilo.ai/api/v1")
 MODEL = os.environ.get("AGENT_MODEL", "nvidia/nemotron-3.5-super-vl:free")
 KEY = os.environ.get("AGENT_API_KEY", "")
+MAX_TURNS = 12
+TOOLS_PER_SEARCH = 8  # every condition's search returns this many tools
 
 SYSTEM = (
     "You are an agent that completes tasks by calling tools. The tools are connected to fake test "
@@ -147,7 +155,7 @@ class World:
         async def transport(body, headers):
             return chat_fn(body["messages"], body["tools"])
 
-        return LoadoutProxy(mode="pinned", transport=transport, max_tools=8, enrich=self.enrich,
+        return LoadoutProxy(mode="pinned", transport=transport, max_tools=TOOLS_PER_SEARCH, enrich=self.enrich,
                             retriever_factory=self.retriever_factory)
 
     def run(self, coro):
@@ -170,7 +178,7 @@ class World:
         return "\n".join(c["text"] for c in red.content)
 
 
-def run_task(world: World, cond: str, task: str, max_turns: int = 12, chat_fn=None) -> dict:
+def run_task(world: World, cond: str, task: str, max_turns: int = MAX_TURNS, chat_fn=None) -> dict:
     """Run one task under one condition. Returns what was called and what it cost."""
     chat_fn = chat_fn or chat
     called: list[str] = []
@@ -222,14 +230,14 @@ def run_task(world: World, cond: str, task: str, max_turns: int = 12, chat_fn=No
             except ValueError:
                 args = {}
             if name == "quiver_find_tools":
-                picks = world.planner.plan(args.get("task", task), max_tools=8)
+                picks = world.planner.plan(args.get("task", task), max_tools=TOOLS_PER_SEARCH)
                 new = [p.tool for p in picks if p.tool not in loaded]
                 loaded += new
                 tools += [world.tool_def(q) for q in new]  # append-only
                 out = json.dumps({"loaded": new, "tools": [{"name": q, "description": world.cat.get(q).one_line()}
                                                             for q in [p.tool for p in picks]]})
             elif name == "search_tools":
-                hits = [k for k, _ in world.bm25.search(args.get("query", ""), 8, expand=False)]
+                hits = [k for k, _ in world.bm25.search(args.get("query", ""), TOOLS_PER_SEARCH, expand=False)]
                 out = json.dumps([{"name": q, "description": short_description(world.cat.get(q)),
                                    "input_schema": slim_schema(world.cat.get(q).input_schema)} for q in hits])
             elif name == "call_tool":
@@ -256,6 +264,35 @@ def run_task(world: World, cond: str, task: str, max_turns: int = 12, chat_fn=No
         in_tok, cached = proxy.stats["input_tokens"], proxy.stats["cached_input_tokens"]
     return {"called": called, "wrong": wrong, "input_tokens": in_tok, "cached_tokens": cached,
             "uncached_tokens": in_tok - cached, "turns": turn + 1}
+
+
+def code_version() -> str:
+    """The git commit the benchmark runs on, with "+dirty" when src/ or scripts/ have
+    uncommitted changes (they can change the results)."""
+    import subprocess
+
+    root = Path(__file__).resolve().parents[1]
+    try:
+        sha = subprocess.run(["git", "rev-parse", "--short=12", "HEAD"], cwd=root, capture_output=True,
+                             text=True, check=True).stdout.strip()
+        dirty = subprocess.run(["git", "status", "--porcelain", "--", "src", "scripts"], cwd=root,
+                               capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+    return sha + ("+dirty" if dirty else "")
+
+
+def run_config(tasks: str, dense: str, code: str | None = None) -> dict:
+    """Everything besides the task and condition that decides a row's outcome. Resume and
+    report only ever use rows whose run config matches this one exactly."""
+    return {"model": MODEL, "base_url": BASE, "tasks": tasks, "dense": dense or "none", "max_turns": MAX_TURNS,
+            "tools_per_search": TOOLS_PER_SEARCH, "code": code if code is not None else code_version()}
+
+
+def run_key(config: dict) -> str:
+    import hashlib
+
+    return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def main():
@@ -285,11 +322,15 @@ def main():
     world = World(factory(), factory)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     conds = args.conditions.split(",")
+    config = run_config(args.tasks, args.dense)
+    key = run_key(config)
+    task_names = [t for t, _ in tasks]
+    print(f"run {key}: {json.dumps(config)}", flush=True)
     done = set()
     if Path(args.out).exists():
         for line in Path(args.out).read_text().splitlines():
             r = json.loads(line)
-            if r.get("model") == MODEL:
+            if r.get("run_key") == key:  # rows from another task set, retriever or code are not this run
                 done.add((r["cond"], r["task"]))
     # Interleave conditions per task, so a run cut short by rate limits still gives paired results.
     with open(args.out, "a") as f:
@@ -301,26 +342,30 @@ def main():
                     res = run_task(world, cond, task)
                 except RuntimeError as e:
                     print(f"stopping: {e}. Re-run the same command to resume.", flush=True)
-                    report(args.out, conds)
+                    report(args.out, conds, key, task_names)
                     return
                 ok = all(step_done(n, res["called"]) for n in need)
-                row = {"model": MODEL, "cond": cond, "task": task, "need": need, "ok": ok, **res, "ts": time.time()}
+                row = {"model": MODEL, "run_key": key, "run": config, "cond": cond, "task": task, "need": need,
+                       "ok": ok, **res, "ts": time.time()}
                 f.write(json.dumps(row) + "\n")
                 f.flush()
                 print(f"[{cond}] {i + 1}/{len(tasks)} {'OK ' if ok else 'MISS'} tok={res['input_tokens']:6} "
                       f"uncached={res['uncached_tokens']:6} {task[:60]}", flush=True)
                 time.sleep(args.pause)
-    report(args.out, conds)
+    report(args.out, conds, key, task_names)
 
 
-def report(path: str, conds: list[str]) -> None:
-    rows = [json.loads(line) for line in Path(path).read_text().splitlines()]
-    rows = [r for r in rows if r.get("model") == MODEL]
+def report(path: str, conds: list[str], key: str, tasks: list[str]) -> dict[str, dict]:
+    """Summary of one run: rows with this run key, for the tasks of this run only."""
+    rows = [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+    wanted = set(tasks)
+    rows = [r for r in rows if r.get("run_key") == key and r["task"] in wanted]
     by_task: dict[str, dict[str, dict]] = {}
     for r in rows:
         by_task.setdefault(r["task"], {})[r["cond"]] = r
-    paired = [t for t, d in by_task.items() if all(c in d for c in conds)]
-    print(f"\n{len(paired)} tasks with every condition done ({MODEL})")
+    paired = [t for t in tasks if t in by_task and all(c in by_task[t] for c in conds)]
+    print(f"\n{len(paired)} of {len(tasks)} tasks with every condition done (run {key}, {MODEL})")
+    summary: dict[str, dict] = {}
     for c in conds:
         rs = [by_task[t][c] for t in paired]
         if not rs:
@@ -333,6 +378,8 @@ def report(path: str, conds: list[str]) -> None:
         uncached = sum(r.get("uncached_tokens", r["input_tokens"] - r.get("cached_tokens", 0)) for r in rs) / len(rs)
         print(f"  {c:7} solved {solved:4.0%}   avg input tokens {tok:8.0f}   cached {cached:8.0f} "
               f"({cached / tok if tok else 0:.0%})   uncached {uncached:8.0f}   avg turns {turns:4.1f}")
+        summary[c] = {"tasks": len(rs), "solved": solved, "input_tokens": tok, "turns": turns}
+    return summary
 
 
 if __name__ == "__main__":

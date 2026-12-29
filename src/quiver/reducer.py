@@ -17,6 +17,7 @@ truncated: a silent cut is a lie the model will build on.
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -27,6 +28,20 @@ from quiver.text import tokenize
 
 ALWAYS_KEEP = {"total", "total_count", "count", "next", "next_cursor", "cursor", "has_more", "truncated", "page"}
 BINARY_LIMIT = 64_000  # characters of base64
+MIN_BLOCK = 200  # a text block with less budget than this is left out rather than cut to a stub
+
+
+def _allot(sizes: list[int], budget: int) -> list[int]:
+    """Share ``budget`` across blocks fairly (water-filling): small blocks get what they need,
+    the rest split what is left. The allowances never sum to more than ``budget``."""
+    out = [0] * len(sizes)
+    remaining = budget
+    order = sorted(range(len(sizes)), key=lambda i: sizes[i])
+    for k, i in enumerate(order):
+        share = remaining // (len(sizes) - k)
+        out[i] = min(sizes[i], share)
+        remaining -= out[i]
+    return out
 
 
 @dataclass
@@ -48,18 +63,34 @@ class Reduced:
 
 
 class ResultStore:
-    """Full results, kept so the model can fetch what was cut. Files expire after ``ttl`` seconds."""
+    """Full results, kept so the model can fetch what was cut. Files expire after ``ttl`` seconds.
+
+    Results can hold anything a tool returned, secrets included, so the directory is private
+    to the user (0700), every file is created 0600, and expired files are removed at startup
+    as well as on every write.
+    """
 
     def __init__(self, root: Path | None, ttl: int = 86_400) -> None:
         self.root = root
         self.ttl = ttl
         self._mem: dict[str, str] = {}
+        if self.root and self.root.exists():
+            self._private_dir()
+            self._gc()
+
+    def _private_dir(self) -> None:
+        assert self.root is not None
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if self.root.stat().st_mode & 0o077:
+            os.chmod(self.root, 0o700)
 
     def put(self, payload: str) -> str:
         h = "r_" + secrets.token_hex(5)
         if self.root:
-            self.root.mkdir(parents=True, exist_ok=True)
-            (self.root / f"{h}.txt").write_text(payload)
+            self._private_dir()
+            fd = os.open(self.root / f"{h}.txt", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(payload)
             self._gc()
         else:
             self._mem[h] = payload
@@ -70,14 +101,17 @@ class ResultStore:
             return None
         if self.root:
             p = self.root / f"{handle}.txt"
-            return p.read_text() if p.exists() else None
+            return p.read_text(encoding="utf-8") if p.exists() else None
         return self._mem.get(handle)
 
     def _gc(self) -> None:
         cutoff = time.time() - self.ttl
         for p in self.root.glob("r_*.txt"):  # type: ignore[union-attr]
-            if p.stat().st_mtime < cutoff:
-                p.unlink(missing_ok=True)
+            try:
+                if p.stat().st_mtime < cutoff:
+                    p.unlink(missing_ok=True)
+            except FileNotFoundError:
+                continue
 
 
 def _prune(obj: Any) -> Any:
@@ -203,13 +237,21 @@ class Reducer:
         policy = self.policy_for(tool)
         original = _dump(content) + (_dump(structured) if structured is not None else "")
         total = len(original)
-        texts = [c for c in content if c.get("type") == "text"]
-        budget = max(500, policy.budget_chars // max(1, len(texts))) if texts else policy.budget_chars
+        # The budget is for the whole result: text blocks share it, however many there are.
+        text_idx = [i for i, c in enumerate(content) if c.get("type") == "text"]
+        allowance = dict(zip(text_idx, _allot([len(content[i].get("text", "")) for i in text_idx],
+                                              policy.budget_chars), strict=True))
         out: list[dict[str, Any]] = []
         notes: list[str] = []
         cut = False
-        for block in content:
+        dropped = 0
+        for idx, block in enumerate(content):
             t = block.get("type")
+            budget = allowance.get(idx, policy.budget_chars)
+            if t == "text" and budget < len(block.get("text", "")) and budget < MIN_BLOCK:
+                dropped += 1
+                cut = True
+                continue
             if t == "text":
                 text = block.get("text", "")
                 parsed: Any = None
@@ -248,6 +290,8 @@ class Reducer:
             else:
                 out.append(block)
 
+        if dropped:
+            notes.append(f"{dropped} more text block(s) left out")
         new_structured = structured
         if structured is not None:
             reduced, n = _reduce_json(structured, policy, policy.budget_chars)

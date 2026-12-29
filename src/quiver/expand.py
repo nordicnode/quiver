@@ -136,9 +136,10 @@ class Expander:
         return n
 
     def generate(self, records: list[ToolRecord], progress=None, refresh: bool = False) -> int:
-        """Write examples for tools that have none (``refresh``: also for tools whose
-        description changed since their examples were written)."""
-        todo = [r for r in records if (self.key_for(r) not in self.cache if refresh else self._lookup(r) is None)]
+        """Write examples for every tool without examples for its *current* description: new
+        tools and tools whose description changed (their old examples, still used for search
+        until now, are replaced). ``refresh``: regenerate every tool's examples."""
+        todo = [r for r in records if refresh or self.key_for(r) not in self.cache]
         done = 0
         for i in range(0, len(todo), self.batch):
             chunk = todo[i : i + self.batch]
@@ -147,7 +148,10 @@ class Expander:
             for r in chunk:
                 ex = parsed.get(r.qualified) or parsed.get(r.name)
                 if ex:
-                    self.cache[self.key_for(r)] = ex[: self.per_tool]
+                    key = self.key_for(r)
+                    for stale in [k for k in self.cache if k.startswith(f"{r.qualified}:") and k != key]:
+                        del self.cache[stale]  # examples written for an older description
+                    self.cache[key] = ex[: self.per_tool]
                     done += 1
             self._save()
             if progress:

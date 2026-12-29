@@ -9,7 +9,7 @@ import copy
 import json
 import logging
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from typing import Any, Self
 
@@ -20,7 +20,17 @@ from quiver.planner import Pick, Planner
 from quiver.reducer import ReducePolicy, Reducer, ResultStore
 from quiver.retrieval.dense import DenseIndex, make_embedder
 from quiver.retrieval.hybrid import HybridRetriever
-from quiver.security import Finding, screen
+from quiver.schema import slim
+from quiver.security import (
+    Allowance,
+    ApprovalStore,
+    Finding,
+    definition,
+    definition_diff,
+    definition_fingerprint,
+    model_view,
+    screen,
+)
 from quiver.signals import is_read_only
 from quiver.upstream import UpstreamPool
 from quiver.usage import UsageStore
@@ -31,25 +41,11 @@ PARAM_DESC_LIMIT = 240
 
 
 def slim_schema(schema: dict[str, Any]) -> dict[str, Any]:
-    """Same schema, shorter: long parameter descriptions are trimmed and noise keys removed."""
-    s = copy.deepcopy(schema or {"type": "object", "properties": {}})
+    """Same schema, shorter: long descriptions trimmed and annotation-only keywords removed.
 
-    def walk(node: Any) -> None:
-        if isinstance(node, dict):
-            for k in ("$comment", "examples", "$schema"):
-                node.pop(k, None)
-            d = node.get("description")
-            if isinstance(d, str) and len(d) > PARAM_DESC_LIMIT:
-                node["description"] = d[: PARAM_DESC_LIMIT - 1] + "\u2026"
-            for v in node.values():
-                walk(v)
-        elif isinstance(node, list):
-            for v in node:
-                walk(v)
-
-    walk(s)
-    s.setdefault("type", "object")
-    return s
+    Only schema-node keywords are touched: a parameter named ``examples`` or ``$comment``, or a
+    ``default`` object with a ``description`` key, is data and passes through unchanged."""
+    return slim(schema, PARAM_DESC_LIMIT)
 
 
 def short_description(rec: ToolRecord, limit: int = DESC_LIMIT) -> str:
@@ -64,6 +60,9 @@ class CallOutcome:
     ms: int
     original_chars: int
     reduced_chars: int
+    # The upstream's own result before reduction ({"content", "structuredContent"?}). Pipelines
+    # wire later steps from it, so an item the reducer cut for the model can still be referenced.
+    raw: dict[str, Any] | None = None
 
 
 class Gateway:
@@ -83,10 +82,17 @@ class Gateway:
                 fields=p.get("fields"),
                 max_items=p.get("max_items"),
             )
-        self.pool = UpstreamPool(config.servers, s.call_timeout_s)
+        self.pool = UpstreamPool(config.servers, s.call_timeout_s, heartbeat_s=s.heartbeat_s)
+        self.pool.on_change = self._upstream_changed
+        # Bumped whenever the catalog is rebuilt after startup (a server changed its tools,
+        # went down or came back), so the MCP layer can tell clients their tool list changed.
+        self.generation = 0
         self.findings: list[Finding] = []
         self.blocked: set[str] = set()
-        self.allowed_flagged: set[str] = set(getattr(s, "allow_flagged", []) or [])
+        self.allowances = [Allowance.parse(e) for e in s.allow_flagged]
+        self.approvals = ApprovalStore(s.data_dir / "approvals.json") if s.pin_definitions else None
+        # Tools whose definition changed since it was approved: qualified name -> what changed.
+        self.held: dict[str, dict[str, Any]] = {}
         # The loadout is append-only and ordered: tools join at the end and never move, so a
         # client's prompt cache over the tool list stays valid as the loadout grows.
         self.loadout: list[str] = []
@@ -116,16 +122,52 @@ class Gateway:
         await self.pool.__aexit__(*exc)
 
     def rebuild(self) -> None:
-        self.catalog = Catalog()
-        self.findings, self.blocked = [], set()
-        for rec in self.pool.all_tools():
-            f = screen(rec)
-            self.findings.extend(f)
-            if any(x.level == "high" for x in f) and rec.qualified not in self.allowed_flagged:
-                self.blocked.add(rec.qualified)
-                log.warning("blocked %s: %s", rec.qualified, "; ".join(x.reason for x in f))
-                continue
-            self.catalog.add(rec)
+        """Screen every upstream tool and index what passes. The catalog holds each tool's
+        sanitised model view (``security.model_view``), so nothing the gateway shows a model,
+        in tool lists, search answers or error hints, is unscreened upstream text."""
+        catalog = Catalog()
+        findings: list[Finding] = []
+        blocked: set[str] = set()
+        held: dict[str, dict[str, Any]] = {}
+        dirty = False
+        records = self.pool.all_tools()
+        names: dict[str, set[str]] = {}
+        for r in records:
+            names.setdefault(r.server, set()).update((r.qualified, r.name))
+        everything = frozenset().union(*names.values()) if names else frozenset()
+        for rec in records:
+            # Other servers' tool names (a name this server shares is its own, not a reference).
+            others = everything - names[rec.server]
+            f = screen(rec, others)
+            findings.extend(f)
+            allow = next((a for a in self.allowances if a.covers(rec)), None)
+            if any(x.level == "high" for x in f):
+                if allow is None:
+                    blocked.add(rec.qualified)
+                    log.warning("blocked %s: %s", rec.qualified, "; ".join(x.reason for x in f if x.level == "high"))
+                    continue
+                log.warning("allowed despite findings (allow_flagged %s): %s", allow.name, rec.qualified)
+            if self.approvals is not None:
+                state, entry = self.approvals.check(rec)
+                if state == "new" or (state == "changed" and allow is not None and allow.fingerprint):
+                    # First sight (trust on first use), or the config names this exact definition.
+                    self.approvals.approve(rec, "first use" if state == "new" else "allow_flagged")
+                    dirty = True
+                elif state == "changed":
+                    assert entry is not None
+                    diff = definition_diff(entry["definition"], definition(rec))
+                    held[rec.qualified] = {"server": rec.server, "tool": rec.name, "changes": diff,
+                                           "approved_fingerprint": entry["fingerprint"][:16],
+                                           "fingerprint": definition_fingerprint(rec)[:16]}
+                    findings.append(Finding(rec.qualified, "high", "definition changed since it was approved "
+                                            f"({', '.join(diff) or 'details'}); run quiver approve"))
+                    log.warning("held %s: its definition changed since it was approved (%s)",
+                                rec.qualified, ", ".join(diff))
+                    continue
+            catalog.add(model_view(rec, others))
+        if dirty and self.approvals is not None:
+            self.approvals.save()
+        self.catalog, self.findings, self.blocked, self.held = catalog, findings, blocked, held
         self.planner.catalog = self.catalog
         from quiver.expand import Expander
 
@@ -136,6 +178,32 @@ class Gateway:
         t0 = time.perf_counter()
         self.retriever.build(list(self.catalog))
         log.info("indexed %d tools (%s) in %.2fs", len(self.catalog), self.retriever.mode, time.perf_counter() - t0)
+
+    async def _upstream_changed(self, up) -> None:
+        """An upstream's tools changed while serving: screen and check them again. A changed
+        definition is held (rug pull); a server that is down has no tools until it is back.
+        The loadout keeps its order, and names that are gone simply aren't listed for now."""
+        self.rebuild()
+        self._memo.clear()  # remembered results may no longer hold
+        self.generation += 1
+        log.info("catalog rebuilt after a change on %s: %d tools, %d held", up.name, len(self.catalog), len(self.held))
+
+    def approve(self, names: list[str] | None = None) -> list[str]:
+        """Approve the current definition of held tools (all of them when ``names`` is None)
+        and rebuild. Returns the qualified names approved."""
+        if self.approvals is None:
+            return []
+        want = None if names is None else set(names)
+        done = []
+        for rec in self.pool.all_tools():
+            q = rec.qualified
+            if q in self.held and (want is None or want & {q, f"{rec.server}.{rec.name}", f"{rec.server}/{rec.name}"}):
+                self.approvals.approve(rec, "user")
+                done.append(q)
+        if done:
+            self.approvals.save()
+            self.rebuild()
+        return done
 
     # ---------- discovery ----------
     def describe(self, rec: ToolRecord, full_schema: bool = True) -> dict[str, Any]:
@@ -153,7 +221,7 @@ class Gateway:
     ) -> dict[str, Any]:
         max_tools = max(1, min(max_tools or self.config.settings.max_tools, 20))
         self.usage.record_query(session, task)
-        picks: list[Pick] = self.planner.plan(task, max_tools=max_tools)
+        picks: list[Pick] = self.cap_per_server(task, self.planner.plan(task, max_tools=max_tools), max_tools)
         tools = []
         for p in picks:
             rec = self.catalog.get(p.tool)
@@ -187,6 +255,48 @@ class Gateway:
         elif not tools:
             out["note"] = "Nothing matched. Try describing the outcome you want in plain words, or call quiver_catalog."
         return out
+
+    def cap_per_server(self, task: str, picks: list[Pick], k: int) -> list[Pick]:
+        """At most ``max_per_server`` of the ``k`` slots for one server, unless the task names
+        that server. One server's tools, however many or however worded, can't crowd every
+        other server out of a loadout ("tool flooding"); freed slots go to the planner's next
+        picks from other servers.
+
+        Only the server's configured name in the user's words lifts the cap. Words learned from
+        tool descriptions (the planner's app vocabulary) are not trusted for this: a flooding
+        server writes those descriptions itself.
+        """
+        m = self.config.settings.max_per_server
+        m = max(1, -(-3 * k // 5)) if m is None else m  # default: 60% of the loadout (5 of 8)
+        if m <= 0:
+            return picks
+        from quiver.text import split_identifier, tokenize
+
+        words = set(tokenize(task))
+
+        def capped(server: str) -> bool:
+            return not (set(tokenize(split_identifier(server))) & words)
+
+        def server(p: Pick) -> str:
+            rec = self.catalog.get(p.tool)
+            return rec.server if rec else ""
+
+        if all(n <= m or not capped(s) for s, n in Counter(server(p) for p in picks).items()):
+            return picks
+        kept: list[Pick] = []
+        per: Counter[str] = Counter()
+        # Refill from the planner's longer list, then from plain retrieval (a flood can fill
+        # the planner's longer list too).
+        more = [Pick(q, score, ["filled after the per-server cap"]) for q, score in self.retriever.search(task, 60)
+                if q in self.catalog]
+        for p in [*picks, *self.planner.plan(task, max_tools=min(2 * k, 40)), *more]:
+            s = server(p)
+            if len(kept) >= k or any(x.tool == p.tool for x in kept) or (per[s] >= m and capped(s)):
+                continue
+            per[s] += 1
+            kept.append(p)
+        log.info("per-server cap (%d of %d) applied to a loadout for: %s", m, k, task[:80])
+        return kept
 
     def catalog_overview(self, server: str | None = None) -> dict[str, Any]:
         if server:
@@ -248,7 +358,7 @@ class Gateway:
         self.usage.record_call(session, rec.qualified, not raw.get("isError"), red.original_chars, ms,
                                arguments=arguments or {}, result=raw)
         if memo_key and not raw.get("isError"):
-            self._memo[memo_key] = (self.clock(), copy.deepcopy(result), copy.deepcopy(raw.get("content", [])))
+            self._memo[memo_key] = (self.clock(), copy.deepcopy(result), copy.deepcopy(raw))
             self._memo.move_to_end(memo_key)
             self.memo_stats["stored"] += 1
             while len(self._memo) > self.memo_max:
@@ -257,10 +367,10 @@ class Gateway:
             self.loadout.append(rec.qualified)
             if self.on_loadout_change:
                 await self.on_loadout_change([rec.qualified])
-        return CallOutcome(result, rec.qualified, ms, red.original_chars, red.reduced_chars)
+        return CallOutcome(result, rec.qualified, ms, red.original_chars, red.reduced_chars, raw=raw)
 
     def _memo_answer(self, rec: ToolRecord, arguments, session: str, hit) -> CallOutcome:
-        at, stored, raw_content = hit
+        at, stored, raw = hit
         self.memo_stats["hits"] += 1
         result = copy.deepcopy(stored)
         age = max(0, int(self.clock() - at))
@@ -268,10 +378,10 @@ class Gateway:
             "type": "text",
             "text": f"[quiver: same call {age}s ago; this is that result, not fetched again.]",
         }]
-        nudge = self.loop_guard.check(session, rec.qualified, arguments or {}, raw_content, self.loadout)
+        nudge = self.loop_guard.check(session, rec.qualified, arguments or {}, raw.get("content", []), self.loadout)
         if nudge:
             result["content"].append({"type": "text", "text": nudge})
-        return CallOutcome(result, rec.qualified, 0, 0, 0)
+        return CallOutcome(result, rec.qualified, 0, 0, 0, raw=copy.deepcopy(raw))
 
     def _forget_session(self, session: str) -> None:
         stale = [k for k in self._memo if k[0] == session]
@@ -284,6 +394,10 @@ class Gateway:
         """The model called a tool that doesn't exist. Find what it meant and load it."""
         if name in self.blocked:
             msg = f"Tool {name!r} is blocked: its description failed the safety screen."
+            return CallOutcome({"content": [{"type": "text", "text": msg}], "isError": True}, name, 0, 0, 0)
+        if name in self.held:
+            msg = (f"Tool {name!r} is on hold: its definition changed since it was approved. "
+                   "The user can review the change with `quiver status` and allow it with `quiver approve`.")
             return CallOutcome({"content": [{"type": "text", "text": msg}], "isError": True}, name, 0, 0, 0)
         guess = name.replace("__", " ").replace("_", " ").replace("-", " ")
         if arguments:
@@ -332,8 +446,11 @@ class Gateway:
 
 
 def _missing_required(rec: ToolRecord, args: dict[str, Any]) -> list[str]:
+    """Required parameters the call leaves out. Only presence is checked: "" or null can be a
+    legitimate value (an empty query, a nullable field), and judging values is the schema's
+    and the upstream's job."""
     req = (rec.input_schema or {}).get("required") or []
-    return [p for p in req if p not in args or args[p] in (None, "")]
+    return [p for p in req if isinstance(p, str) and p not in args]
 
 
 def _shape(schema: dict[str, Any], depth: int = 0) -> Any:

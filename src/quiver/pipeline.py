@@ -91,7 +91,10 @@ async def run_pipeline(gateway, steps: list[dict[str, Any]], return_all: bool = 
             break
         outcome = await gateway.call(tool, args, session=session)
         last = outcome.result
-        outputs.append(_parse_output(outcome.result))
+        # Wire from the upstream's full result, not the copy reduced for the model: references
+        # into intermediate data must reach items the model was never shown.
+        raw = getattr(outcome, "raw", None)
+        outputs.append(_parse_output(raw if raw is not None and not outcome.result.get("isError") else outcome.result))
         entry: dict[str, Any] = {"step": i, "tool": outcome.tool, "ok": not outcome.result.get("isError")}
         if return_all or outcome.result.get("isError"):
             entry["output"] = outcome.result.get("content")

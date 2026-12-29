@@ -78,6 +78,14 @@ class QuiverServer(MCPServer):
     # ---------- meta-tools ----------
     def _register_meta_tools(self) -> None:
         gw = self.gateway
+        notified = [0]  # catalog generation the client was last told about
+
+        async def sync(ctx: Context) -> None:
+            """Upstream changes (a server's tools changed, it went down or came back) happen
+            outside any request; tell the client on its next one."""
+            if gw.generation != notified[0]:
+                notified[0] = gw.generation
+                await _notify(ctx)
 
         @self.tool(
             name="quiver_find_tools",
@@ -88,10 +96,12 @@ class QuiverServer(MCPServer):
                 "the tools with their input schemas and loads them into your tool list."
             ),
         )
-        async def quiver_find_tools(task: str, ctx: Context, max_tools: int = 8, explain: bool = False) -> str:
+        async def quiver_find_tools(task: str, ctx: Context, max_tools: int | None = None, explain: bool = False) -> str:
+            # None: settings.max_tools (Gateway.find applies it)
             out = await gw.find(task, max_tools=max_tools, explain=explain)
             if out.get("loaded"):
                 await _notify(ctx)
+            await sync(ctx)
             return _text(out)
 
         @self.tool(
@@ -106,6 +116,7 @@ class QuiverServer(MCPServer):
             outcome = await gw.call(tool, arguments)
             if len(gw.loadout) != before:
                 await _notify(ctx)
+            await sync(ctx)
             return CallToolResult.model_validate(outcome.result)
 
         @self.tool(

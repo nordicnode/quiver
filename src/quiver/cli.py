@@ -1,4 +1,4 @@
-"""Command line: ``quiver serve | search | status | eval | init``."""
+"""Command line: ``quiver serve | search | status | approve | eval | init``."""
 
 from __future__ import annotations
 
@@ -83,15 +83,43 @@ def cmd_status(args) -> None:
             for s in gw.pool.status():
                 mark = "ok " if s["healthy"] else "ERR"
                 print(f"[{mark}] {s['server']:20} {s['kind']:9} {s['tools']:4} tools  {s['error'] or ''}")
+            from quiver.security import definition_fingerprint
+
+            fps = {r.qualified: definition_fingerprint(r)[:12] for r in gw.pool.all_tools()}
             for f in gw.findings:
-                print(f"  {f.level.upper():6} {f.tool}: {f.reason}")
+                where = f" [{f.where}]" if f.where else ""
+                print(f"  {f.level.upper():6} {f.tool}@{fps.get(f.tool, '?')}: {f.reason}{where}")
             if gw.blocked:
-                print(f"Blocked (failed the safety screen): {', '.join(sorted(gw.blocked))}")
+                print(f"Blocked (failed the safety screen; allow with settings.allow_flagged): "
+                      f"{', '.join(sorted(gw.blocked))}")
+            for q, h in sorted(gw.held.items()):
+                print(f"\nHeld: {q} changed since it was approved ({h['approved_fingerprint']} -> {h['fingerprint']}). "
+                      f"Review, then run: quiver approve {q}")
+                print("  " + json.dumps(h["changes"], indent=1, ensure_ascii=False).replace("\n", "\n  "))
             sc = gw.shortcuts()
             if sc:
                 print("\nRepeated sequences (shortcut candidates):")
                 for x in sc:
                     print(f"  {x['times_seen']}x  {' -> '.join(x['steps'])}")
+
+    anyio.run(go)
+
+
+def cmd_approve(args) -> None:
+    from quiver.gateway import Gateway
+
+    async def go():
+        async with Gateway(_config(args)) as gw:
+            if not gw.held:
+                print("Nothing is held: every tool's definition matches the one approved.")
+                return
+            if not args.tools and not args.all:
+                print("Held tools (pass their names, or --all):")
+                for q in sorted(gw.held):
+                    print(f"  {q}: {', '.join(gw.held[q]['changes'])}")
+                return
+            done = gw.approve(None if args.all else args.tools)
+            print(f"Approved {len(done)}: {', '.join(done) or 'none matched'}")
 
     anyio.run(go)
 
@@ -120,8 +148,10 @@ def cmd_expand(args) -> None:
     async def go():
         async with Gateway(_config(args)) as gw:
             recs = list(gw.catalog)
-            n = gw.expander.generate(recs, progress=lambda a, b: print(f"  {a}/{b} tools", flush=True))
-            print(f"Wrote example requests for {n} new tools ({gw.expander.apply(recs)} of {len(recs)} covered).")
+            n = gw.expander.generate(recs, progress=lambda a, b: print(f"  {a}/{b} tools", flush=True),
+                                     refresh=args.refresh)
+            print(f"Wrote example requests for {n} new or changed tools "
+                  f"({gw.expander.apply(recs)} of {len(recs)} covered).")
 
     anyio.run(go)
 
@@ -233,13 +263,19 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("search", help="show the loadout Quiver would pick for a task")
     common(p)
     p.add_argument("task")
-    p.add_argument("-k", type=int, default=8)
+    p.add_argument("-k", type=int, default=None, help="tools to pick (default: settings.max_tools)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_search)
 
     p = sub.add_parser("status", help="check upstream servers, safety findings and shortcuts")
     common(p)
     p.set_defaults(fn=cmd_status)
+
+    p = sub.add_parser("approve", help="approve the new definition of tools held because they changed")
+    common(p)
+    p.add_argument("tools", nargs="*", help="qualified tool names (quiver status lists held tools)")
+    p.add_argument("--all", action="store_true", help="approve every held tool")
+    p.set_defaults(fn=cmd_approve)
 
     p = sub.add_parser("eval", help="run the built-in multi-step benchmark")
     p.add_argument("-k", type=int, default=8)
@@ -249,6 +285,8 @@ def main(argv: list[str] | None = None) -> None:
 
     p = sub.add_parser("expand", help="have an LLM write example requests for every tool (better search)")
     common(p)
+    p.add_argument("--refresh", action="store_true",
+                   help="rewrite every tool's examples (tools that are new or changed are always written)")
     p.set_defaults(fn=cmd_expand)
 
     p = sub.add_parser("proxy", help="model proxy with built-in tool search, for any Anthropic-format or "
