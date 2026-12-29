@@ -115,7 +115,7 @@ def search_card(t):
         "ToolRet ToolBench, 13,862 tools, never used for tuning. Share of requests with",
         "\n".join(parts) +
         f'<text x="48" y="204" font-size="20" fill="{t["muted"]}">every needed tool in the top 5 or top 10 results. Higher is better.</text>',
-        "Dataset: ToolRet ToolBench, 2 × 200 requests · keyword mode, no embedding model · Quiver v0.3.1 · measured 2026-12-29",
+        "Dataset: ToolRet ToolBench, 2 × 200 requests · keyword mode, no embedding model · Quiver v0.4.0 · measured 2026-12-29",
         "Outside search benchmark, ToolRet ToolBench, keyword mode. Every needed tool in the top 5 / top 10: "
         "requests 1-200 Quiver 35.0% / 48.0%, plain BM25 34.0% / 45.0%; requests 201-400 Quiver 28.0% / 39.5%, "
         "plain BM25 27.0% / 37.0%.")

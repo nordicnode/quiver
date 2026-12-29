@@ -62,5 +62,5 @@
 <text x="1061.0" y="289.8" text-anchor="middle" font-size="22" font-weight="500" fill="#F0F6FC">37%</text>
 <text x="1019.0" y="500" text-anchor="middle" font-size="18" fill="#9198A1">top 10</text><text x="48" y="204" font-size="20" fill="#9198A1">every needed tool in the top 5 or top 10 results. Higher is better.</text>
 <line x1="48" y1="578" x2="1152" y2="578" stroke="#21262D" stroke-width="2"/>
-<text x="48" y="610" font-size="16" fill="#9198A1">Dataset: ToolRet ToolBench, 2 × 200 requests · keyword mode, no embedding model · Quiver v0.3.1 · measured 2026-12-29</text>
+<text x="48" y="610" font-size="16" fill="#9198A1">Dataset: ToolRet ToolBench, 2 × 200 requests · keyword mode, no embedding model · Quiver v0.4.0 · measured 2026-12-29</text>
 </svg>
