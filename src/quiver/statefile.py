@@ -2,8 +2,8 @@
 
 Every Quiver process (each MCP client's ``quiver serve``, ``quiver proxy``, a ``quiver
 status`` run in a terminal) shares one data directory, so every state file it keeps
-(tool approvals, the example-request cache, vector caches, the proxy's capability cache) is
-written the same way:
+(tool approvals, the example-request cache, vector caches, the proxy's capability cache, the
+catalog snapshot) is written the same way:
 
 * **One writer at a time.** A writer holds an exclusive lock on ``<file>.lock`` (``flock``
   on POSIX, ``msvcrt.locking`` on Windows) for its whole read-merge-write.

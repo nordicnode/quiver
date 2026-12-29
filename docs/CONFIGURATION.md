@@ -127,15 +127,16 @@ variables below.
 ten fake servers, no setup needed).
 
 **Catalog snapshot.** Starting every server for each `quiver search` takes seconds, so tool lists
-are kept in `<data_dir>/catalog-snapshot.json` (file mode 0600). A running gateway writes it at
-startup and whenever a server's tools change; `quiver search` writes it for the servers it had to
-start. Each server's entry is keyed by a hash of its launch config (command, args, env, cwd, url,
-headers; never stored in plain text), so changing a server's config makes `search` start that
-server again; so does an entry older than `--max-age`, a change to `approvals.json` (for example
-after `quiver approve`), or a change to `allow_flagged` / `pin_definitions`. Only the servers that
-need it are started. Snapshotted definitions still go through the safety screen and the
-definition-pinning check on every load, so a definition changed since approval is held as usual.
-`serve`, `proxy`, `status` and `approve` always connect live.
+are kept in `<data_dir>/catalog-snapshot.json` (file mode 0600 in a 0700 directory; concurrent
+processes merge their entries under a lock). A running gateway writes it at startup and whenever a
+server's tools change; `quiver search` writes it for the servers it had to start. Each server's
+entry is keyed by a hash of its launch config (command, args, env, cwd, url, headers; never stored
+in plain text), so changing a server's config makes `search` start that server again; so does an
+entry older than `--max-age`, a change to `approvals.json` (for example after `quiver approve`),
+or a change to `allow_flagged` / `pin_definitions`. Only the servers that need it are started.
+Snapshotted definitions still go through the safety screen and the definition-pinning check on
+every load, so a definition changed since approval is held as usual. `serve`, `proxy`, `status`
+and `approve` always connect live.
 
 ### Known upstream issues
 

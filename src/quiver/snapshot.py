@@ -17,7 +17,10 @@ for as long as it takes to list their tools. The tool lists still go through the
 screen and the approvals check on every load: a snapshot holds raw upstream definitions, never
 a screened verdict, so it cannot let anything past the screen.
 
-Secrets are never written: server configs are stored only as a hash, and the file is 0600.
+Secrets are never written: server configs are stored only as a hash, and the file is 0600 in
+a 0700 directory. Writes merge into the file as it is on disk now, under the state-file lock
+(``quiver.statefile``), so concurrent ``quiver search`` / gateway processes keep each other's
+entries instead of overwriting them.
 """
 
 from __future__ import annotations
@@ -25,7 +28,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -33,10 +35,15 @@ from typing import Any, Self
 
 from quiver.catalog import ToolRecord
 from quiver.config import Config, ServerConfig
+from quiver.errors import StateError
 
 log = logging.getLogger(__name__)
 
 FORMAT = 1
+
+
+def _empty() -> dict[str, Any]:
+    return {"format": FORMAT, "screen": "", "servers": {}}
 
 
 def server_key(cfg: ServerConfig) -> str:
@@ -79,7 +86,8 @@ def _from_dict(d: dict[str, Any]) -> ToolRecord:
 class Snapshot:
     def __init__(self, path: Path) -> None:
         self.path = path
-        self.data: dict[str, Any] = {"format": FORMAT, "screen": "", "servers": {}}
+        self.data: dict[str, Any] = _empty()
+        self._updated: dict[str, Any] = {}
         try:
             raw = json.loads(path.read_text())
             if isinstance(raw, dict) and raw.get("format") == FORMAT and isinstance(raw.get("servers"), dict):
@@ -99,18 +107,38 @@ class Snapshot:
 
     def put(self, cfg: ServerConfig, records: list[ToolRecord], now: float | None = None) -> None:
         tools = [_to_dict(r) for r in records]
-        self.data["servers"][cfg.name] = {"key": server_key(cfg), "fetched": time.time() if now is None else now,
-                                          "hash": tools_hash(tools), "tools": tools}
+        entry = {"key": server_key(cfg), "fetched": time.time() if now is None else now,
+                 "hash": tools_hash(tools), "tools": tools}
+        self.data["servers"][cfg.name] = entry
+        self._updated[cfg.name] = entry
 
     def save(self, screen: str, keep: set[str]) -> None:
-        self.data["screen"] = screen
-        self.data["servers"] = {k: v for k, v in self.data["servers"].items() if k in keep}
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(self.data, f)
-        os.replace(tmp, self.path)
+        """Merge this process's new entries into the snapshot file under its lock.
+
+        The file is read as it is on disk now, so entries another process saved meanwhile are
+        kept (for servers in ``keep``); for a server both recorded, the newer observation (by
+        ``fetched``) wins. Servers not in ``keep`` are dropped, and ``screen`` becomes the
+        file's screen key."""
+        from quiver.statefile import merge_keys, update_json
+
+        mine = {name: entry for name, entry in self._updated.items() if name in keep}
+
+        def newer(disk: Any, ours: Any) -> Any:
+            try:
+                return disk if float(disk.get("fetched", 0)) > float(ours.get("fetched", 0)) else ours
+            except (AttributeError, TypeError, ValueError):
+                return ours
+
+        def merge(disk: Any) -> dict[str, Any]:
+            current = disk if (isinstance(disk, dict) and disk.get("format") == FORMAT
+                               and isinstance(disk.get("servers"), dict)) else _empty()
+            servers = current["servers"]
+            deletes = {name for name in servers if name not in keep}
+            return {"format": FORMAT, "screen": screen,
+                    "servers": merge_keys(servers, mine, deletes, prefer=newer)}
+
+        self.data = update_json(self.path, merge, _empty(), indent=None)
+        self._updated.clear()
 
 
 def snapshot_path(config: Config) -> Path:
@@ -126,7 +154,7 @@ def write_snapshot(config: Config, pool) -> None:
             if up.client is not None and name in by_name:
                 snap.put(by_name[name], up.tools)
         snap.save(screen_key(config), set(by_name))
-    except OSError as e:
+    except (OSError, StateError) as e:
         log.warning("could not write the catalog snapshot: %s", e)
 
 
@@ -180,7 +208,7 @@ class SnapshotPool:
             self.connected = [c.name for c in need]
             try:
                 snap.save(screen, {c.name for c in cfgs})
-            except OSError as e:
+            except (OSError, StateError) as e:
                 log.warning("could not write the catalog snapshot: %s", e)
         return self
 
@@ -192,10 +220,11 @@ class SnapshotPool:
         against. Called after the gateway screened these definitions; a first-use approval of
         exactly these definitions must not invalidate them on the next search."""
         snap = Snapshot(snapshot_path(self.config))
-        if snap.data.get("servers"):
+        keep = {c.name for c in self.config.servers if c.enabled}
+        if snap.data.get("servers") and keep:
             try:
-                snap.save(screen_key(self.config), set(snap.data["servers"]))
-            except OSError as e:
+                snap.save(screen_key(self.config), keep)
+            except (OSError, StateError) as e:
                 log.warning("could not write the catalog snapshot: %s", e)
 
     def all_tools(self) -> list[ToolRecord]:
