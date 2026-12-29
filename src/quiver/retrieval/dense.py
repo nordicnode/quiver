@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 from pathlib import Path
 from typing import Protocol
 
@@ -46,22 +47,57 @@ def doc_text(rec: ToolRecord) -> str:
     return "\n".join(p for p in parts if p)
 
 
+def default_model() -> str:
+    """The embedding model to use when none is configured: $QUIVER_DENSE_MODEL, else DEFAULT_MODEL.
+
+    The value is a fastembed model name or a local directory holding an exported model
+    (see scripts/train_retriever.py), which has a quiver_model.json next to its ONNX file.
+    """
+    return os.environ.get("QUIVER_DENSE_MODEL") or DEFAULT_MODEL
+
+
+LOCAL_META = "quiver_model.json"
+
+
+def _load_local(path: Path, cache_dir: str | None):
+    """Register an exported local model with fastembed and load it from its directory."""
+    from fastembed import TextEmbedding
+    from fastembed.common.model_description import ModelSource, PoolingType
+
+    meta = json.loads((path / LOCAL_META).read_text())
+    # The name carries the weights' hash, so vectors cached for an older training run are not reused.
+    name = f"quiver-local/{path.name}-{meta['sha']}"
+    if not any(m.get("model") == name for m in TextEmbedding.list_supported_models()):
+        TextEmbedding.add_custom_model(
+            model=name, pooling=PoolingType[meta["pooling"].upper()], normalization=meta.get("normalize", True),
+            sources=ModelSource(hf=name), dim=int(meta["dim"]), model_file=meta["model_file"])
+    model = TextEmbedding(model_name=name, cache_dir=cache_dir, specific_model_path=str(path))
+    return model, name, meta.get("query_prefix", ""), meta.get("doc_prefix", "")
+
+
 class FastEmbedder:
-    def __init__(self, model: str = DEFAULT_MODEL, cache_dir: str | None = None) -> None:
+    def __init__(self, model: str | None = None, cache_dir: str | None = None) -> None:
         from fastembed import TextEmbedding  # optional dependency
 
-        self._model = TextEmbedding(model_name=model, cache_dir=cache_dir)
-        self.name = model
+        model = model or default_model()
+        local = Path(model).expanduser()
+        if (local / LOCAL_META).is_file():
+            self._model, self.name, self._qpre, self._dpre = _load_local(local, cache_dir)
+        else:
+            self._model = TextEmbedding(model_name=model, cache_dir=cache_dir)
+            self.name = model
+            self._qpre = QUERY_PREFIXES.get(model, QUERY_PREFIX)
+            self._dpre = DOC_PREFIXES.get(model, "")
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        pre = DOC_PREFIXES.get(self.name, "")
+        pre = self._dpre
         return [list(map(float, v)) for v in self._model.embed([pre + t for t in texts])]
 
     def embed_query(self, text: str) -> list[float]:
         return self.embed_queries([text])[0]
 
     def embed_queries(self, texts: list[str]) -> list[list[float]]:
-        pre = QUERY_PREFIXES.get(self.name, QUERY_PREFIX)
+        pre = self._qpre
         return [[float(x) for x in v] for v in self._model.embed([pre + t for t in texts])]
 
 
@@ -179,7 +215,7 @@ def make_embedder(backend: str, model: str | None, cache_dir: str | None) -> Emb
         return None
     if backend == "fastembed":
         try:
-            return FastEmbedder(model or DEFAULT_MODEL, cache_dir=cache_dir)
+            return FastEmbedder(model or default_model(), cache_dir=cache_dir)
         except ImportError:
             log.warning("fastembed is not installed (pip install 'quiver-mcp[dense]'); using BM25 only")
             return None

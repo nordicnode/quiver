@@ -21,6 +21,9 @@ dependencies = [
 
 [project.optional-dependencies]
 dense = ["fastembed>=0.10"]
+# scripts/train_retriever.py (install torch first, from the CUDA index for a GPU; see docs/TRAINING.md)
+train = ["fastembed>=0.10", "sentence-transformers>=3.0", "onnx>=1.16", "scipy>=1.11", "pyarrow>=15",
+         "huggingface_hub>=0.24", "numpy>=1.26"]
 dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.6"]
 
 [project.scripts]
