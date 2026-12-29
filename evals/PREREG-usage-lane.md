@@ -84,3 +84,33 @@ the other fusion's test numbers are reported too, as a comparison only.
 Frozen: `UsageLane(neighbours=20, feature="max", fusion="prp")` (now the defaults). Comparison
 reported alongside: m=20 `vote` `slots-2`. Note: all 700 logged requests' tools are in the
 ToolBench test corpus (13,862 tools, not the ~25k guessed above).
+
+## Blind result (run once, 2026-12-29) — decision: **ship, default on** (`QUIVER_USAGE_LANE=0` turns it off)
+
+Keyword only (`--dense none`), complete@5 / complete@10 (recall in brackets). Raw outputs in
+`evals/usage-lane/`.
+
+| Set | n | main | main + usage lane | Δ |
+|---|---|---|---|---|
+| ToolBench 0–399, all | 400 | 31.5 / 43.8 (50.4 / 60.5) | **40.8 / 55.2** (59.0 / 69.6) | +9.3 / +11.4 |
+| — seen (every tool logged) | 138 | 26.8 / 38.4 (50.3 / 59.3) | **55.1 / 73.2** (71.5 / 82.9) | +28.3 / +34.8 |
+| — unseen (some tool never logged) | 262 | 34.0 / 46.6 (50.4 / 61.1) | 33.2 / 45.8 (52.4 / 62.5) | −0.8 / −0.8 (2 requests each) |
+| ToolLens | 200 | 9.0 / 15.0 | 9.0 / 15.0 | 0 / 0 |
+| ReverseChain | 200 | 5.5 / 6.0 | 5.5 / 6.0 | 0 / 0 |
+| T-Eval step | 50 | 38.0 / 64.0 | 38.0 / 64.0 | 0 / 0 |
+| AutoTools music | 32 | 0.0 / 12.5 | 0.0 / 12.5 | 0 / 0 |
+| API-Bank | 101 | 38.6 / 43.6 | 38.6 / 43.6 | 0 / 0 |
+| AppBench | 32 | 50.0 / 65.6 | 50.0 / 65.6 | 0 / 0 |
+| Demo blind / 2 / 3 / 4 (@3/@5/@8) | 25/30/30/20 | 68/84/92, 60/80/87, 80/93/97, 80/90/95 | identical rankings | 0 |
+
+BM25 on ToolBench 0–399 for reference: all 30.5 / 41.0; seen 26.1 / 36.2; unseen 32.8 / 43.5.
+Reserved-slots comparison (m=20, vote, slots-2): seen 50.0 / 59.4, **unseen 26.7 / 44.3
+(−7.3 / −2.3)** — the single calibrated fused list is clearly better than reserving slots.
+
+Rule check: seen improves at @5 and @10; unseen drops 0.8 at both (≤ 1); the six ToolRet sets
+and the demo sets are unchanged (identical by construction: their usage memory was seeded
+with the ToolBench log, whose tools are not in those catalogs, or left empty). → ship.
+
+Caveats: the "unchanged" sets test only that the lane stays silent when no logged tool exists
+in the catalog; the real test of harm is the ToolBench unseen split. Logs here are clean
+labels; real usage logs also record the agent's mistakes.

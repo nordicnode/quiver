@@ -1,0 +1,72 @@
+  (usage memory seeded with 700 logged requests)
+
+toollens: 200 requests (181 multi-tool), 314 tools
+  baseline BM25, top-k           @5 complete 10.5% recall 38.0%   @10 complete 15.0% recall 44.1%   (0 ms/request)
+  baseline BM25, top-k, seen in log (0) 
+  baseline BM25, top-k, unseen (200) @5 complete 10.5% recall 38.0%   @10 complete 15.0% recall 44.1%
+  quiver keyword-only planner    @5 complete  9.0% recall 36.7%   @10 complete 15.0% recall 43.8%   (3 ms/request)
+  quiver keyword-only planner, seen in log (0) 
+  quiver keyword-only planner, unseen (200) @5 complete  9.0% recall 36.7%   @10 complete 15.0% recall 43.8%
+  quiver keyword + usage lane    @5 complete  9.0% recall 36.7%   @10 complete 15.0% recall 43.8%   (5 ms/request)
+  quiver keyword + usage lane, seen in log (0) 
+  quiver keyword + usage lane, unseen (200) @5 complete  9.0% recall 36.7%   @10 complete 15.0% recall 43.8%
+  (usage memory seeded with 700 logged requests)
+
+reversechain: 200 requests (200 multi-tool), 783 tools
+  baseline BM25, top-k           @5 complete  5.5% recall 31.3%   @10 complete  6.5% recall 40.0%   (1 ms/request)
+  baseline BM25, top-k, seen in log (0) 
+  baseline BM25, top-k, unseen (200) @5 complete  5.5% recall 31.3%   @10 complete  6.5% recall 40.0%
+  quiver keyword-only planner    @5 complete  5.5% recall 30.8%   @10 complete  6.0% recall 38.7%   (6 ms/request)
+  quiver keyword-only planner, seen in log (0) 
+  quiver keyword-only planner, unseen (200) @5 complete  5.5% recall 30.8%   @10 complete  6.0% recall 38.7%
+  quiver keyword + usage lane    @5 complete  5.5% recall 30.8%   @10 complete  6.0% recall 38.7%   (12 ms/request)
+  quiver keyword + usage lane, seen in log (0) 
+  quiver keyword + usage lane, unseen (200) @5 complete  5.5% recall 30.8%   @10 complete  6.0% recall 38.7%
+  (usage memory seeded with 700 logged requests)
+
+t-eval-step: 50 requests (49 multi-tool), 50 tools
+  baseline BM25, top-k           @5 complete 36.0% recall 72.1%   @10 complete 74.0% recall 89.8%   (0 ms/request)
+  baseline BM25, top-k, seen in log (0) 
+  baseline BM25, top-k, unseen (50) @5 complete 36.0% recall 72.1%   @10 complete 74.0% recall 89.8%
+  quiver keyword-only planner    @5 complete 38.0% recall 70.7%   @10 complete 64.0% recall 87.0%   (3 ms/request)
+  quiver keyword-only planner, seen in log (0) 
+  quiver keyword-only planner, unseen (50) @5 complete 38.0% recall 70.7%   @10 complete 64.0% recall 87.0%
+  quiver keyword + usage lane    @5 complete 38.0% recall 70.7%   @10 complete 64.0% recall 87.0%   (14 ms/request)
+  quiver keyword + usage lane, seen in log (0) 
+  quiver keyword + usage lane, unseen (50) @5 complete 38.0% recall 70.7%   @10 complete 64.0% recall 87.0%
+  (usage memory seeded with 700 logged requests)
+
+autotools-music: 32 requests (32 multi-tool), 32 tools
+  baseline BM25, top-k           @5 complete  0.0% recall 40.6%   @10 complete  9.4% recall 63.1%   (0 ms/request)
+  baseline BM25, top-k, seen in log (0) 
+  baseline BM25, top-k, unseen (32) @5 complete  0.0% recall 40.6%   @10 complete  9.4% recall 63.1%
+  quiver keyword-only planner    @5 complete  0.0% recall 45.4%   @10 complete 12.5% recall 66.7%   (3 ms/request)
+  quiver keyword-only planner, seen in log (0) 
+  quiver keyword-only planner, unseen (32) @5 complete  0.0% recall 45.4%   @10 complete 12.5% recall 66.7%
+  quiver keyword + usage lane    @5 complete  0.0% recall 45.4%   @10 complete 12.5% recall 66.7%   (13 ms/request)
+  quiver keyword + usage lane, seen in log (0) 
+  quiver keyword + usage lane, unseen (32) @5 complete  0.0% recall 45.4%   @10 complete 12.5% recall 66.7%
+  (usage memory seeded with 700 logged requests)
+
+apibank: 101 requests (53 multi-tool), 101 tools
+  baseline BM25, top-k           @5 complete 40.6% recall 60.3%   @10 complete 42.6% recall 64.4%   (0 ms/request)
+  baseline BM25, top-k, seen in log (0) 
+  baseline BM25, top-k, unseen (101) @5 complete 40.6% recall 60.3%   @10 complete 42.6% recall 64.4%
+  quiver keyword-only planner    @5 complete 38.6% recall 57.1%   @10 complete 43.6% recall 65.3%   (1 ms/request)
+  quiver keyword-only planner, seen in log (0) 
+  quiver keyword-only planner, unseen (101) @5 complete 38.6% recall 57.1%   @10 complete 43.6% recall 65.3%
+  quiver keyword + usage lane    @5 complete 38.6% recall 57.1%   @10 complete 43.6% recall 65.3%   (5 ms/request)
+  quiver keyword + usage lane, seen in log (0) 
+  quiver keyword + usage lane, unseen (101) @5 complete 38.6% recall 57.1%   @10 complete 43.6% recall 65.3%
+  (usage memory seeded with 700 logged requests)
+
+appbench: 32 requests (21 multi-tool), 32 tools
+  baseline BM25, top-k           @5 complete 46.9% recall 70.6%   @10 complete 62.5% recall 80.7%   (0 ms/request)
+  baseline BM25, top-k, seen in log (0) 
+  baseline BM25, top-k, unseen (32) @5 complete 46.9% recall 70.6%   @10 complete 62.5% recall 80.7%
+  quiver keyword-only planner    @5 complete 50.0% recall 71.6%   @10 complete 65.6% recall 82.3%   (1 ms/request)
+  quiver keyword-only planner, seen in log (0) 
+  quiver keyword-only planner, unseen (32) @5 complete 50.0% recall 71.6%   @10 complete 65.6% recall 82.3%
+  quiver keyword + usage lane    @5 complete 50.0% recall 71.6%   @10 complete 65.6% recall 82.3%   (12 ms/request)
+  quiver keyword + usage lane, seen in log (0) 
+  quiver keyword + usage lane, unseen (32) @5 complete 50.0% recall 71.6%   @10 complete 65.6% recall 82.3%

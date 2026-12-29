@@ -113,7 +113,7 @@ class Planner:
         self.usage = usage
         # The usage lane (quiver.usage_lane): past requests as a calibrated channel of their own.
         # ``lane`` can be set directly (evaluation); otherwise it is fitted from ``usage``.
-        self.use_lane = os.environ.get("QUIVER_USAGE_LANE", "0") not in ("0", "", "off", "false")
+        self.use_lane = os.environ.get("QUIVER_USAGE_LANE", "1") not in ("0", "", "off", "false")
         self.lane: UsageLane | None = None
         self._lane_state: tuple | None = None
 
