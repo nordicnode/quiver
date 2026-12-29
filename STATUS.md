@@ -26,7 +26,7 @@ Living report, updated as work lands. Newest first.
   explain hybrid requires the dense extra plus backend fastembed/auto (or env); tests/conftest
   sets QUIVER_DENSE_BACKEND=none; resolver tests use fakes/monkeypatch. Demo eval output
   (`quiver eval -k 8`, with and without `--no-examples`) identical to main in keyword mode.
-  272 tests pass, ruff clean.
+  278 tests pass, ruff clean.
 
 **Limits**
 - Proxy still caches vectors in memory (`CachingEmbedder`) and uses fastembed's default model
