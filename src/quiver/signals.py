@@ -31,7 +31,8 @@ GENERIC = set(tokenize(
 
 
 class AppVocabulary:
-    def __init__(self, catalog: Catalog, purity: float = 0.75, min_tools: int = 2) -> None:
+    def __init__(self, catalog: Catalog, purity: float = 0.75, min_tools: int = 2, literal_mode: str = "learned") -> None:
+        self.literal_mode = literal_mode
         by_server: dict[str, Counter] = defaultdict(Counter)
         for rec in catalog:
             toks = set(tokenize(f"{rec.server} {rec.name} {rec.description}"))
@@ -52,7 +53,12 @@ class AppVocabulary:
     def affinity(self, text: str) -> dict[str, int]:
         # Words inside a file name, path, URL or email are not app mentions:
         # "docker-compose.yml" is a file to edit, not a request for the docker server.
-        toks = set(tokenize(strip_entities(text)))
+        if self.literal_mode == "regex":
+            toks = set(tokenize(strip_entities(text)))
+        else:
+            from quiver.grounding import strip_literals
+
+            toks = set(tokenize(strip_literals(text)))
         out = {s: len(toks & v) for s, v in self.vocab.items()}
         return {s: n for s, n in out.items() if n}
 

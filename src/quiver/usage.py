@@ -38,6 +38,10 @@ CREATE TABLE IF NOT EXISTS flows (
   producer TEXT NOT NULL, consumer TEXT NOT NULL, param TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 1,
   PRIMARY KEY (producer, consumer, param)
 );
+CREATE TABLE IF NOT EXISTS arg_shapes (
+  tool TEXT NOT NULL, param TEXT NOT NULL, shape TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (tool, param, shape)
+);
 CREATE TABLE IF NOT EXISTS learned (
   tool TEXT NOT NULL, query TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (tool, query)
 );
@@ -61,6 +65,7 @@ class UsageStore:
         # Values each session's tools returned recently: value -> tool that returned it.
         self._seen: dict[str, dict[str, str]] = {}
         self.flow_version = 0  # bumps whenever a new data flow is learned
+        self.shape_version = 0  # bumps whenever a new argument shape is seen
 
     # ---------- writes ----------
     def record_query(self, session: str, query: str) -> None:
@@ -76,6 +81,8 @@ class UsageStore:
         argument value is one a previous tool in this session returned, that tool is where
         this parameter comes from (``slack_search_messages`` -> ``thread_ts``)."""
         with self._lock:
+            if ok:
+                self._record_shapes(tool, arguments or {})
             seen = self._seen.setdefault(session, {})
             for param, value in (arguments or {}).items():
                 key = _flow_key(value)
@@ -114,6 +121,33 @@ class UsageStore:
                         (tool, row[0]),
                     )
             self._db.commit()
+
+    def _record_shapes(self, tool: str, arguments: dict) -> None:
+        """The *shape* of each scalar argument a successful call took (``facebook/react`` ->
+        ``a/a``), never the value itself: what the parameter accepts, for literal grounding."""
+        from quiver.grounding import shape
+
+        for param, value in arguments.items():
+            if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+                continue
+            v = str(value).strip()
+            if not v or len(v) > 200 or "\n" in v:
+                continue
+            sh = shape(v)
+            if len(sh) > 60:
+                continue
+            cur = self._db.execute(
+                "INSERT INTO arg_shapes(tool, param, shape, n) VALUES (?,?,?,1) "
+                "ON CONFLICT(tool, param, shape) DO UPDATE SET n=n+1 RETURNING n", (tool, param, sh))
+            if cur.fetchone()[0] == 1:
+                self.shape_version += 1
+
+    def arg_shapes(self) -> dict[tuple[str, str], list[str]]:
+        """(tool, param) -> shapes of the values it was really called with (one per call)."""
+        out: dict[tuple[str, str], list[str]] = {}
+        for tool, param, sh, n in self._db.execute("SELECT tool, param, shape, n FROM arg_shapes"):
+            out.setdefault((tool, param), []).extend([sh] * min(int(n), 20))
+        return out
 
     # ---------- reads ----------
     def flow_producers(self, consumer: str, param: str) -> list[tuple[str, int]]:

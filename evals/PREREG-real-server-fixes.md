@@ -144,3 +144,25 @@ approvals change, corrupted file.
 The first dense run downloads the model silently for ~150 s. Print the model name, its
 download size, the cache directory and progress (bytes) to stderr before and while it is
 fetched; nothing printed when it is already cached.
+
+## Amendment 1 (2026-12-29, grounding, before its second blind run)
+
+Design details settled on dev only (ToolRet dev + demo heldout/tuned), each a correction of a
+dev failure: shapes are compared at two levels (fine, coarse; a prefix level was tried and
+dropped: snake_case enum values matched file names); a single-run token (`orders`, `USD`, `666`)
+never grounds by shape (it looks like any word or number); digits for a numeric parameter count
+as the JSON type only (supply a value, rank nothing); a named value for a free-text parameter must
+be value-like (its shape rarer in the catalog's prose than under a uniform model); a span that is
+itself the parameter's name, or made of server/tool-name words ("GitHub"), is not a value;
+borrowing across parameter names needs parameters on two other servers (twin parameters of one
+server are not independent evidence); the strength is the log-likelihood ratio alone.
+
+**Disclosure.** A first frozen version (v1, before the last two corrections) was run once on the
+demo blind sets: blind 68/76/84, blind2 57/80/93, blind3 70/87/97, blind4 65/75/85 (main 68/84/92,
+60/80/87, 80/93/97, 80/90/95), i.e. it failed rule (c). Raw: `evals/real-fixes/grounding-v1.json`.
+The corrections after it came from the demo *dev* sets (heldout, tuned) and ToolRet dev only, but
+the v2 blind run below is no longer fully blind for the demo sets, and is reported as such.
+
+v2 on dev (C@5/C@10): tmdb 46.3/57.4, spotify 30.0/57.5, taskbench 80.0/95.0 (main 82.5/95.0),
+ultratool 24.0/44.0 (main 26.0/46.0), apigen 75.0/81.5; demo tuned @3/5/8 68/88/96 (main
+68/84/96), heldout 75/90/100 (main 70/90/100). Frozen.

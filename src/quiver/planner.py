@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 
 from quiver.catalog import Catalog
 from quiver.retrieval.hybrid import HybridRetriever
-from quiver.signals import AppVocabulary, affordance, extract_entities, producers_for, required_ids, supplied
+from quiver.signals import AppVocabulary, producers_for, required_ids
 from quiver.text import tokenize
 from quiver.usage import UsageStore
 from quiver.usage_lane import UsageLane
@@ -31,6 +31,81 @@ _SPLIT = re.compile(
     re.IGNORECASE,
 )
 _AND = re.compile(r"\band\b", re.IGNORECASE)
+
+
+class Literals:
+    """Values in a text grounded to parameters (learned, quiver.grounding)."""
+
+    def __init__(self, grounder, text: str, hits: list, n_servers: int) -> None:
+        self.g, self.text, self.hits, self.n_servers = grounder, text, hits, n_servers
+        self._scores: dict[str, float] | None = None
+
+    def __bool__(self) -> bool:
+        return bool(self.hits)
+
+    def scores(self) -> dict[str, float]:
+        if self._scores is None:
+            best: dict[tuple[str, str], float] = {}
+            for span, i, v, how in self.hits:
+                if how == "type":  # an integer parameter takes any number: that alone ranks nothing
+                    continue
+                key = (self.g.params[i].tool, span)
+                best[key] = max(best.get(key, 0.0), v)
+            out: dict[str, float] = {}
+            for (tool, _span), v in best.items():
+                out[tool] = out.get(tool, 0.0) + v
+            self._scores = out
+        return self._scores
+
+    def apps(self) -> dict[str, int]:
+        # With one server there is no app to single out.
+        return self.g.named_servers(self.text, self.hits) if self.n_servers > 1 else {}
+
+    def fit(self, base: list[str], limit: int = 15) -> list[str]:
+        """Tools that take the request's values: strongest grounding first, ties in retrieval
+        order; tools retrieval missed can join (a value can name a tool no word does)."""
+        sc = self.scores()
+        rank = {k: i for i, k in enumerate(base)}
+        tools = sorted(sc, key=lambda t: (-sc[t], rank.get(t, len(rank)), t))
+        return tools[:limit]
+
+    def supplied(self, tool: str, param: str) -> bool:
+        return bool(self.g) and any(self.g.params[i].tool == tool and self.g.params[i].name == param
+                                    for _s, i, _v, _h in self.hits)
+
+
+class RegexLiterals(Literals):
+    """The old hand patterns (signals.ENTITY_PATTERNS), for comparison only."""
+
+    def __init__(self, catalog, text: str) -> None:
+        from quiver.signals import extract_entities
+
+        self.catalog, self.text = catalog, text
+        self.ents = extract_entities(text)
+        self.hits = list(self.ents)
+
+    def apps(self) -> dict[str, int]:
+        from quiver.signals import affordance
+
+        out: dict[str, int] = {}
+        for kind in self.ents:
+            if kind in ("time", "path", "url"):
+                continue
+            servers = {r.server for r in self.catalog if affordance(r, {kind: [1]})}
+            if len(servers) == 1:
+                s = next(iter(servers))
+                out[s] = out.get(s, 0) + 1
+        return out
+
+    def fit(self, base: list[str], limit: int = 15) -> list[str]:
+        from quiver.signals import affordance
+
+        return [k for k in base if (r := self.catalog.get(k)) and affordance(r, self.ents)]
+
+    def supplied(self, tool: str, param: str) -> bool:
+        from quiver.signals import supplied
+
+        return supplied(param, self.ents, self.text)
 
 
 @dataclass
@@ -117,6 +192,9 @@ class Planner:
         self.lane: UsageLane | None = None
         self._lane_state: tuple | None = None
         # Evidence-absence fallback (quiver.prior), QUIVER_FALLBACK=0 turns it off.
+        # How values in a request are matched to parameters: "learned" (quiver.grounding) or the
+        # old hand patterns ("regex", kept only for the A/B measurement).
+        self.grounding = os.environ.get("QUIVER_GROUNDING", "learned")
         self.use_fallback = os.environ.get("QUIVER_FALLBACK", "1") not in ("0", "", "off", "false")
         self._prior = None
 
@@ -149,9 +227,9 @@ class Planner:
         return self._actions
 
     def vocab(self) -> AppVocabulary:
-        key = self.catalog.version
+        key = (self.catalog.version, self.grounding)
         if self._vocab is None or self._vocab_key != key:
-            self._vocab = AppVocabulary(self.catalog)
+            self._vocab = AppVocabulary(self.catalog, literal_mode=self.grounding)
             self._vocab_key = key
         return self._vocab
 
@@ -168,18 +246,20 @@ class Planner:
             cache[key] = producers_for(rec, param, self.catalog, task, observed)
         return cache[key]
 
-    def _entity_apps(self, entities: dict) -> dict[str, int]:
-        out: dict[str, int] = {}
-        for kind in entities:
-            if kind in ("time", "path", "url"):  # too many apps take these
-                continue
-            servers = {r.server for r in self.catalog if affordance(r, {kind: [1]})}
-            if len(servers) == 1:
-                s = next(iter(servers))
-                out[s] = out.get(s, 0) + 1
-        return out
+    def literals(self, text: str) -> Literals:
+        """The values in ``text`` and the parameters that take them (quiver.grounding)."""
+        if not self.use_signals:
+            return Literals(None, "", [], 0)
+        if self.grounding == "regex":
+            return RegexLiterals(self.catalog, text)
+        from quiver.grounding import grounder_for
 
-    def _search(self, text: str, task_affinity: dict[str, int], entities: dict, limit: int = 15) -> list[tuple[str, float]]:
+        observed = self.usage.arg_shapes() if self.usage else {}
+        g = grounder_for(self.catalog, observed, getattr(self.usage, "shape_version", 0))
+        return Literals(g, text, g.ground(text), len(self.catalog.servers()))
+
+    def _search(self, text: str, task_affinity: dict[str, int], entities: Literals,
+                limit: int = 15) -> list[tuple[str, float]]:
         base = self.retriever.search(text, 30)
         if not self.use_signals or not base:
             return base[:15]
@@ -187,7 +267,7 @@ class Planner:
         if not aff and entities:
             # A literal that only one app takes ("#design" -> a Slack channel, "PAY-12" ->
             # a Jira key) names that app as clearly as saying it.
-            aff = self._entity_apps(entities)
+            aff = entities.apps()
         paths: list[tuple[float, list[str]]] = [(1.0, [k for k, _ in base])]
         if aff:
             # The request names an app: that app's tools first, in retrieval order, then the rest.
@@ -202,7 +282,7 @@ class Planner:
             weak = any(v < 0 for v in task_affinity.values())
             paths.append((0.25 if weak else 0.5, pref))
         if entities:
-            fit = [k for k, _ in base if (r := self.catalog.get(k)) and affordance(r, entities)]
+            fit = entities.fit([k for k, _ in base])
             if fit:
                 paths.append((0.5, fit))
         k_rrf = 20
@@ -275,7 +355,7 @@ class Planner:
                    learned: bool = True) -> list[Pick]:
         exclude = exclude or set()
         intents = decompose(task, actions=self.actions() if (self.use_signals and self.merge_steps) else None)
-        entities = extract_entities(task) if self.use_signals else {}
+        entities = self.literals(task)
         task_aff = self.vocab().affinity(task) if self.use_signals else {}
         if hasattr(self.retriever, "prime"):
             self.retriever.prime([task, *intents])  # one embedding batch for the whole plan
@@ -291,7 +371,7 @@ class Planner:
                 # No step names an app: a follow-on step ("...and tell me the top story")
                 # most likely continues in the app the previous step landed in.
                 inherit = {prev_server: 1}
-            ents = extract_entities(intent) if self.use_signals else {}
+            ents = self.literals(intent)
             res = [(k, s) for k, s in self._search(intent, inherit, ents) if k not in exclude]
             per_intent.append(res)
             if res and (r0 := self.catalog.get(res[0][0])):
@@ -325,7 +405,7 @@ class Planner:
             if not rec:
                 return
             for param in required_ids(rec):
-                if supplied(param, entities, task):
+                if entities.supplied(tool, param):
                     continue
                 for prod in self._producers(rec, param, task):
                     if len(picks) < max_tools and prod.qualified not in exclude and prod.qualified not in picks:
