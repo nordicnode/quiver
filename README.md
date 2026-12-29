@@ -192,7 +192,7 @@ setting, environment variable and proxy flag is listed in
 - Quiver is early, alpha software. Expect changes.
 - The benchmarks use fake tool servers and a few dozen tasks. It has not yet been measured on
   a large set of real servers.
-- The request-splitting rules and word lists are English only.
+- Splitting a request into steps is tuned for English.
 - The proxy waits for the model's full answer before passing it on, so your app gets the reply
   all at once rather than word by word.
 - The proxy only manages the tools your app sends, and only steps in when a request has 12 or

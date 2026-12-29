@@ -2,7 +2,7 @@
 
 What a client sees in ``tools/list``:
 
-* four meta-tools that work in every MCP client:
+* five meta-tools that work in every MCP client:
   ``quiver_find_tools``, ``quiver_call``, ``quiver_result``, ``quiver_catalog``;
 * in ``loadout`` mode, every tool the planner has loaded so far, appended in a stable
   order (clients that honour ``list_changed`` see them appear; others use ``quiver_call``);

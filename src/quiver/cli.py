@@ -15,7 +15,7 @@ from quiver.config import Config, load_config
 
 SAMPLE = """\
 # Quiver configuration. Every server below sits behind the gateway; your agent sees only
-# Quiver's four meta-tools plus whatever it loads for the task at hand.
+# Quiver's five meta-tools plus whatever it loads for the task at hand.
 servers:
   filesystem:
     command: npx
