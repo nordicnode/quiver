@@ -7,6 +7,7 @@ import anyio
 
 from quiver.config import Config, ServerConfig, Settings
 from quiver.gateway import Gateway
+from quiver.snapshot import Snapshot, snapshot_path
 from quiver.upstream import UpstreamPool
 from quiver.usage import UsageStore
 
@@ -66,6 +67,46 @@ async def test_unavailable_server_while_down_says_so():
         res = await pool.call("m", "echo", {"text": "x"})
         assert res["isError"] and "reconnecting" in _text(res)
         assert pool.all_tools() == []  # a dead server's tools are not offered
+
+
+async def test_supervise_false_connects_once_without_heartbeat_or_reconnect():
+    async with _pool(supervise=False, heartbeat_s=0.05, backoff_base_s=0.05) as pool:
+        assert pool.supervise is False
+        up = pool.upstreams["m"]
+        assert up.healthy and up.connects == 1
+        changes = []
+
+        async def on_change(u):
+            changes.append((u.state, u.healthy))
+
+        pool.on_change = on_change
+        await pool.call("m", "die_soon", {})  # answers, then the process exits
+        await anyio.sleep(0.5)  # several heartbeat intervals and reconnect delays
+        assert up.connects == 1 and changes == [] and up.state == "ready"
+        lost = await pool.call("m", "echo", {"text": "x"})
+        assert lost["isError"] and "reconnecting" not in _text(lost)
+        again = await pool.call("m", "echo", {"text": "x"})
+        assert again["isError"] and "reconnecting" not in _text(again)
+    assert up.client is None and up.state == "stopped"
+
+
+async def test_supervise_true_still_heartbeats_and_reconnects():
+    async with _pool(supervise=True, heartbeat_s=0.05, backoff_base_s=0.05) as pool:
+        assert pool.supervise is True
+        up = pool.upstreams["m"]
+        await pool.call("m", "die_soon", {})
+        await _until(lambda: up.connects == 2 and up.healthy)
+
+
+async def test_gateway_supervise_false_lists_tools_status_and_writes_snapshot(tmp_path):
+    cfg = Config(servers=[_cfg()], settings=Settings(data_dir=tmp_path, warm_start=0, heartbeat_s=5))
+    async with Gateway(cfg, usage=UsageStore(), supervise=False) as gw:
+        assert gw.pool.supervise is False
+        assert {"m__echo", "m__die_soon"} <= set(gw.catalog.names())
+        assert gw.pool.status()[0]["healthy"] is True
+    assert Snapshot(snapshot_path(cfg)).data["servers"]["m"]["tools"]
+    async with Gateway(cfg, usage=UsageStore()) as gw:
+        assert gw.pool.supervise is True
 
 
 async def test_list_changed_is_applied_and_rescreened_by_the_gateway(tmp_path):

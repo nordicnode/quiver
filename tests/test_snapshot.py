@@ -56,6 +56,23 @@ async def test_second_search_uses_the_snapshot(tmp_path):
     assert oct(os.stat(snapshot_path(cfg)).st_mode & 0o777) == "0o600"
 
 
+async def test_snapshot_pool_starts_an_unsupervised_live_pool(tmp_path, monkeypatch):
+    gh = Counted("gh", TOOLS)
+    cfg = _cfg(tmp_path, gh)
+    from quiver import upstream
+
+    seen = []
+    orig = upstream.UpstreamPool
+
+    def recording(*a, **kw):
+        seen.append(kw.get("supervise"))
+        return orig(*a, **kw)
+
+    monkeypatch.setattr(upstream, "UpstreamPool", recording)
+    pool, names = await _search(cfg)
+    assert pool.connected == ["gh"] and "gh__list_issues" in names and seen == [False]
+
+
 async def test_refresh_stale_and_changed_config_reconnect(tmp_path):
     gh = Counted("gh", TOOLS)
     cfg = _cfg(tmp_path, gh)

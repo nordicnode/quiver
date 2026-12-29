@@ -89,7 +89,7 @@ def cmd_status(args) -> None:
     from quiver.gateway import Gateway
 
     async def go():
-        async with Gateway(_config(args)) as gw:
+        async with Gateway(_config(args), supervise=False) as gw:
             for s in gw.pool.status():
                 mark = "ok " if s["healthy"] else "ERR"
                 print(f"[{mark}] {s['server']:20} {s['kind']:9} {s['tools']:4} tools  {s['error'] or ''}")
@@ -119,7 +119,7 @@ def cmd_approve(args) -> None:
     from quiver.gateway import Gateway
 
     async def go():
-        async with Gateway(_config(args)) as gw:
+        async with Gateway(_config(args), supervise=False) as gw:
             if not gw.held:
                 print("Nothing is held: every tool's definition matches the one approved.")
                 return
@@ -160,7 +160,7 @@ def cmd_expand(args) -> None:
         raise QuiverError(NO_ENDPOINT)  # before connecting to anything
 
     async def go():
-        async with Gateway(_config(args)) as gw:
+        async with Gateway(_config(args), supervise=False) as gw:
             recs = list(gw.catalog)
             if not os.environ.get("QUIVER_LLM_BASE_URL"):
                 gw.expander.base = DEFAULT_BASE

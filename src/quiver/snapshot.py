@@ -169,7 +169,10 @@ class _Up:
 
 
 class SnapshotPool:
-    """Drop-in for ``UpstreamPool`` where only the tool lists are needed (``quiver search``)."""
+    """Drop-in for ``UpstreamPool`` where only the tool lists are needed (``quiver search``).
+
+    Servers that have to be started are connected once with ``supervise=False`` and closed
+    as soon as their tool lists are read."""
 
     def __init__(self, config: Config, max_age_s: float = 600.0, refresh: bool = False, live_factory=None) -> None:
         self.config = config
@@ -195,7 +198,7 @@ class SnapshotPool:
             from quiver.upstream import UpstreamPool
 
             s = self.config.settings
-            factory = self._live_factory or (lambda cs: UpstreamPool(cs, s.call_timeout_s))
+            factory = self._live_factory or (lambda cs: UpstreamPool(cs, s.call_timeout_s, supervise=False))
             live = factory(need)
             async with live:
                 for c in need:
