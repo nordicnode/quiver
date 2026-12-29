@@ -23,6 +23,35 @@ With 28 tasks, one task is about 3.6 points, so the accuracy differences are wit
 call it a tie. The token difference is the result: Quiver used about 3.3x fewer input tokens
 than all tools and about 1.7x fewer than the search gateway, which also needed more turns.
 
+### Earlier runs: 23 tasks, two free models
+
+The same kind of test on the older blind set (details in section 2 below):
+
+| Model | Setup | Tasks solved | Input tokens per task (average) |
+|---|---|---|---|
+| Nemotron (free) | Quiver | 91% | 11.3k |
+| | All tools | 91% | 53.5k |
+| | Tool-search gateway | 96% | 8.0k |
+| free-ai | Quiver | 87% | 13.4k |
+| | All tools | 87% | 35.7k |
+| | Tool-search gateway | 78% | 11.2k |
+
+Quiver always used far fewer tokens than loading every tool. Against a plain search gateway
+the picture is mixed: with Nemotron, search solved one more task and used fewer tokens.
+
+## How to reproduce
+
+```bash
+python scripts/agent_eval.py --tasks blind3     # agent runs; set AGENT_BASE_URL, AGENT_MODEL, AGENT_API_KEY
+python scripts/toolret_eval.py --data .cache/toolret --tasks toolbench --limit 200 --dense none
+python scripts/toolret_eval.py --data .cache/toolret --tasks toolbench --limit 200 --offset 200 --dense none
+quiver eval                                     # built-in tool-finding benchmark
+python scripts/bench_latency.py                 # speed
+```
+
+The README's benchmark cards are drawn by `docs/assets/make_benchmark_cards.py` from the
+numbers on this page (`pip install cairosvg` for the PNG copies).
+
 ## Prompt cache in pinned mode (observation, not a benchmark)
 
 In pinned mode the tools array sent to the provider never changes during a conversation, so

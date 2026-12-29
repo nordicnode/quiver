@@ -86,6 +86,17 @@ with fewer tools pass straight through.
 
 Three ways to load what the search found (`--mode`):
 
+| Mode | What it does | When it is used |
+|---|---|---|
+| `native` | Uses the provider's own deferred tool loading | Anthropic-format upstreams that support it |
+| `pinned` | Keeps the tool list fixed and runs found tools through one dispatcher tool, so the provider's prompt cache keeps working | Everything else, and always for the OpenAI format |
+| `inline` | Adds found tools to the tool list | Only when you ask for it; each addition invalidates the prompt cache |
+
+The default, `auto`, tries `native` on the first request to an Anthropic-format upstream and,
+if the upstream rejects or ignores deferred loading, answers that same request with `pinned`
+instead, without the app noticing. It remembers the answer per upstream and model. In more
+detail, per mode:
+
 - **native**: tools are marked `defer_loading` and loaded with `tool_reference` blocks. Works
   with Anthropic-format upstreams that support deferred loading; the provider keeps the prompt
   cache valid. In this mode the proxy also adds
@@ -165,6 +176,26 @@ piece, as before.
 - **Stats.** `GET /quiver/stats` returns counters: requests, searches, tokens in and from
   cache, retries, aborts, breaker trips, fallbacks, timeouts, upstream errors and queued
   requests.
+
+## Known limitations
+
+- Quiver is early, alpha software. Expect changes.
+- The benchmarks use fake tool servers and a few dozen tasks. It has not yet been measured on
+  a large set of real servers.
+- Splitting a request into steps is tuned for English.
+- When your app streams, the proxy passes text on word by word, but holds each tool call
+  until it is complete, and the reply pauses while the proxy runs a tool search.
+- The proxy only manages the tools your app sends, and only steps in when a request has 12 or
+  more tools.
+- Fallback providers must use the same format (Anthropic or OpenAI) as the request.
+- In `auto` mode, while Quiver checks whether a new Anthropic-format upstream supports native
+  loading, an upstream that does not support it costs extra upstream calls once, and a streamed
+  reply to that first request arrives all at once instead of word by word.
+- In pinned mode, the proxy keeps its record of each conversation in memory. After a restart,
+  each conversation misses the cache once.
+- `quiver expand` uses a free shared model by default, which may log what it receives. It only
+  sends tool names and descriptions, never your data. Set `QUIVER_LLM_BASE_URL`,
+  `QUIVER_LLM_MODEL` and `QUIVER_LLM_API_KEY` to use your own.
 
 ## Research notes
 
