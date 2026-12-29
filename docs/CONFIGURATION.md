@@ -1,5 +1,36 @@
 # Configuration
 
+## Setup details
+
+The short version is in the [README](../README.md#setup). The rest:
+
+- **Install extras.** `pip install "quiver-mcp[dense] @ git+https://github.com/nordicnode/quiver"`.
+  The `dense` extra adds a small local embedding model (CPU only) for better search; leave it
+  out for keyword search only.
+- **Demo fleet.** `quiver search --demo "..."` (also `serve`, `status`, `expand`) uses ten
+  built-in fake servers, so you can try Quiver with no config.
+- **MCP gateway.** `quiver serve` runs over stdio; `quiver serve --http 127.0.0.1:8765` serves
+  Streamable HTTP instead. In Claude Desktop the config file is `claude_desktop_config.json`,
+  in Cursor `.cursor/mcp.json`. Use full paths there; if the app cannot find `quiver`, give the
+  full path to the command too (`which quiver` prints it).
+- **Model proxy, OpenAI format.** `quiver proxy --openai-upstream <base>` serves
+  `/v1/chat/completions`; set `OPENAI_BASE_URL=http://127.0.0.1:8787/v1` and your own key in
+  `OPENAI_API_KEY`. Quiver passes the key through.
+- **Model proxy, Anthropic format** (for example Claude Code). `quiver proxy --upstream <base>`
+  serves `/v1/messages`; set `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` and
+  `ANTHROPIC_AUTH_TOKEN=$YOUR_PROVIDER_KEY`. `--upstream` and `--openai-upstream` can be given
+  together.
+- **Where the upstream comes from.** The flag, else `QUIVER_OPENAI_UPSTREAM` / `QUIVER_UPSTREAM`,
+  else the `proxy:` section of `quiver.yaml`.
+- **Local servers** on their default ports: Ollama `http://localhost:11434/v1`, LM Studio
+  `http://localhost:1234/v1`, llama.cpp server `http://localhost:9931/v1`, vLLM
+  `http://localhost:8000/v1`. Use the port you started yours on.
+- **Unreliable providers.** The proxy caps output length when the app sets no limit, cuts off
+  a reply that starts repeating itself, retries failed requests with backoff (honouring
+  `Retry-After`), queues requests with `--max-concurrency`, and switches to `--fallback` /
+  `--openai-fallback` providers when one keeps failing. See
+  [HOW-IT-WORKS.md](HOW-IT-WORKS.md#proxy-resilience).
+
 ## quiver.yaml
 
 `quiver init` writes a starter file. Quiver looks for `quiver.yaml` or `quiver.yml` in the
