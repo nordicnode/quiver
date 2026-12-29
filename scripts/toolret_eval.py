@@ -50,12 +50,23 @@ def to_record(server: str, tool_id: str, doc: str) -> ToolRecord:
         desc = f"{desc} ({d.get('method', '')} {d['url']})".strip()
     params = d.get("parameters") or d.get("doc_arguments") or d.get("arguments") or {}
     if not isinstance(params, dict) or "properties" not in params:
-        props = {}
+        props, required = {}, []
         items = params if isinstance(params, list) else ([params] if isinstance(params, dict) else [])
-        for p in items:
+        # ToolBench (RapidAPI) docs list their arguments as required_parameters / optional_parameters.
+        tagged = [(p, True) for p in (d.get("required_parameters") or [])]
+        tagged += [(p, False) for p in (d.get("optional_parameters") or [])]
+        tagged += [(p, bool(isinstance(p, dict) and p.get("required"))) for p in items]
+        for p, is_required in tagged:
             if isinstance(p, dict) and p.get("name"):
-                props[str(p["name"])] = {"type": "string", "description": str(p.get("description", ""))}
+                spec = {"type": "string", "description": str(p.get("description", ""))}
+                if p.get("default") not in (None, ""):
+                    spec["default"] = p["default"]
+                props[str(p["name"])] = spec
+                if is_required:
+                    required.append(str(p["name"]))
         params = {"type": "object", "properties": props}
+        if required:
+            params["required"] = sorted(set(required))
     # REST tools: path parameters ("/tv/{tv_id}/credits") are required arguments.
     path_params = re.findall(r"\{(\w+)\}", str(d.get("url", "")))
     if path_params:
