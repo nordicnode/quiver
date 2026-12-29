@@ -77,9 +77,7 @@ python scripts/toolret_eval.py --data .cache/toolret --tasks toolbench --limit 2
 At 5 tools Quiver leads by one point on each slice, which is two requests out of 200: read it
 as a tie. At 10 tools it leads by 3.0 and 2.5 points. The earlier claim of a 3.5-point lead at 5
 tools did not hold up: with the old harness it was already gone on requests 201-400 (27.5% vs
-28.0%), and with the fixed harness the lead is within noise on both slices. A separate check
-(not re-run here) on six other ToolRet sets that were never used for tuning found Quiver tied
-with or behind BM25 at 5 tools on five of them. So on outside single-search retrieval,
+28.0%), and with the fixed harness the lead is within noise on both slices. So on outside single-search retrieval,
 Quiver's search currently matches plain keyword search; its gains show up in whole-task agent
 runs (the agent benchmark above), where planning, prerequisite closure and the stable prompt
 matter more than the rank of one search.

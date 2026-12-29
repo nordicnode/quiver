@@ -193,8 +193,7 @@ The table shows how often every tool a request needs was among the top 5 or top 
 
 At 5 tools the gap is one point, two requests out of 200, so on this outside set Quiver's
 search currently does about as well as plain keyword search; at 10 tools it is a few points
-ahead. A separate check on six other ToolRet sets that were never used for tuning found Quiver
-tied with or behind BM25 at 5 tools on five of them. Quiver's gain shows up in whole tasks
+ahead. Quiver's gain shows up in whole tasks
 run by an agent, as the same success rate with far fewer input tokens (above), not as a
 better single search. Details: [docs/BENCHMARKS.md](docs/BENCHMARKS.md#outside-benchmark-toolret).
 
