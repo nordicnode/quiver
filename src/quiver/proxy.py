@@ -53,6 +53,7 @@ from quiver.pinned import (
     validate,
 )
 from quiver.planner import Planner
+from quiver.resilience import ResilienceConfig, Upstream, UpstreamError, UpstreamRouter, UpstreamSpec
 from quiver.retrieval.hybrid import HybridRetriever
 
 log = logging.getLogger(__name__)
@@ -234,6 +235,8 @@ class LoadoutProxy:
         cache_breakpoints: bool = True,
         enrich=None,
         ledger_size: int = 20_000,
+        resilience: ResilienceConfig | None = None,
+        http=None,
     ) -> None:
         self.upstream = (upstream or os.environ.get("QUIVER_UPSTREAM", DEFAULT_UPSTREAM)).rstrip("/")
         self.openai_upstream = (openai_upstream or os.environ.get("QUIVER_OPENAI_UPSTREAM", DEFAULT_OPENAI_UPSTREAM)
@@ -255,6 +258,28 @@ class LoadoutProxy:
         self.mode = self.mode_for("anthropic")
         self._loaded: dict[str, list[str]] = {}  # inline: conversation key -> loaded tool names, in order
         self.ledger = Ledger(ledger_size)  # pinned: what the upstream saw, per assistant message
+        self.resilience = resilience or ResilienceConfig()
+        self._http = http  # for tests: a fake HTTP layer (see quiver.resilience.Http)
+        self._routers: dict[str, UpstreamRouter] = {}
+        for k in ("retries", "aborts", "breaker_trips", "fallbacks", "timeouts", "upstream_errors", "queued"):
+            self.stats[k] = 0
+
+    def router(self, shape: str) -> UpstreamRouter:
+        """Primary upstream for a wire shape, then the configured fallbacks of that shape."""
+        if shape not in self._routers:
+            primary = UpstreamSpec(self.upstream if shape == "anthropic" else self.openai_upstream, shape,
+                                   api_key=self.api_key or None)
+            specs = [primary] + [f for f in self.resilience.fallbacks if f.shape == shape]
+            self._routers[shape] = UpstreamRouter(
+                [Upstream(sp, self.resilience, self._http, self.stats) for sp in specs], self.stats)
+        return self._routers[shape]
+
+    def cap_output(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Apply the default output cap when the client set none; a client's own cap stands."""
+        caps = ("max_tokens", "max_completion_tokens", "max_output_tokens")
+        if any(body.get(k) for k in caps) or not self.resilience.default_max_tokens:
+            return body
+        return {**body, "max_tokens": self.resilience.default_max_tokens}
 
     def mode_for(self, shape: str) -> str:
         """The loading mode for a client wire shape ("anthropic" or "openai")."""
@@ -376,31 +401,11 @@ class LoadoutProxy:
         self.stats["output_tokens"] += out
 
     async def _send(self, body: dict[str, Any], headers: dict[str, str], shape: str = "anthropic") -> dict[str, Any]:
-        payload = dumps({**body, "stream": False} if shape == "anthropic" else
-                        {k: v for k, v in body.items() if k not in ("stream", "stream_options")})
+        body = self.cap_output({k: v for k, v in body.items() if k not in ("stream", "stream_options")})
         if self.transport:
-            resp = await self.transport(json.loads(payload), headers)
-            self._account(resp)
-            return resp
-        import httpx2
-
-        key = self.api_key or headers.get("x-api-key") or headers.get("authorization", "").removeprefix("Bearer ")
-        h = {"content-type": "application/json"}
-        if shape == "anthropic":
-            h["anthropic-version"] = headers.get("anthropic-version", "2023-06-01")
-            if headers.get("anthropic-beta"):
-                h["anthropic-beta"] = headers["anthropic-beta"]
-            if key:
-                h["x-api-key"] = key
-            url = f"{self.upstream}/v1/messages"
+            resp = await self.transport(json.loads(dumps(body)), headers)
         else:
-            if key:
-                h["authorization"] = f"Bearer {key}"
-            url = f"{self.openai_upstream}/chat/completions"
-        async with httpx2.AsyncClient(timeout=httpx2.Timeout(30, read=600)) as c:
-            r = await c.post(url, content=payload.encode(), headers=h)
-            r.raise_for_status()
-            resp = r.json()
+            resp = await self.router(shape).complete(body, headers)
         self._account(resp)
         return resp
 
@@ -675,6 +680,22 @@ def sse_from_chat_completion(resp: dict[str, Any], include_usage: bool = False):
     yield "data: [DONE]\n\n"
 
 
+def _error_response(e: UpstreamError, shape: str):
+    """An upstream failure in the client's own error format, with the provider's status when
+    there was one, and Retry-After when the wait is known."""
+    from starlette.responses import JSONResponse
+
+    status = e.status or {"timeout": 504, "rate_limit": 429, "concurrency": 429, "circuit_open": 503}.get(e.kind, 502)
+    headers = {"retry-after": str(max(1, round(e.retry_after)))} if e.retry_after is not None else None
+    if e.kind == "client" and isinstance(e.body, dict):
+        return JSONResponse(e.body, status_code=status, headers=headers)  # the request's own fault: as sent
+    if shape == "anthropic":
+        etype = {429: "rate_limit_error", 503: "overloaded_error", 529: "overloaded_error"}.get(status, "api_error")
+        return JSONResponse({"type": "error", "error": {"type": etype, "message": str(e)}}, status_code=status,
+                            headers=headers)
+    return JSONResponse({"error": {"type": e.kind, "message": str(e)}}, status_code=status, headers=headers)
+
+
 def build_app(proxy: LoadoutProxy):
     from starlette.applications import Starlette
     from starlette.requests import Request
@@ -686,6 +707,8 @@ def build_app(proxy: LoadoutProxy):
         headers = {k.lower(): v for k, v in request.headers.items()}
         try:
             msg = await proxy.messages(body, headers)
+        except UpstreamError as e:
+            return _error_response(e, "anthropic")
         except Exception as e:
             log.exception("upstream failed")
             return JSONResponse({"type": "error", "error": {"type": "api_error", "message": str(e)}}, status_code=502)
@@ -698,6 +721,8 @@ def build_app(proxy: LoadoutProxy):
         headers = {k.lower(): v for k, v in request.headers.items()}
         try:
             resp = await proxy.chat_completions(body, headers)
+        except UpstreamError as e:
+            return _error_response(e, "openai")
         except Exception as e:
             log.exception("upstream failed")
             return JSONResponse({"error": {"type": "api_error", "message": str(e)}}, status_code=502)
