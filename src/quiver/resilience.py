@@ -258,7 +258,32 @@ def classify(status: int, headers: dict[str, str], body: Any, upstream: str = ""
 
 # ---------------------------------------------------------------- circuit breaker
 
+@dataclass
+class Permit:
+    """Leave to send one attempt through a :class:`CircuitBreaker`. Whoever holds it must hand
+    it back with :meth:`CircuitBreaker.settle`, however the attempt ends; a ``trial`` permit is
+    the single request that decides whether a half-open circuit closes."""
+
+    trial: bool
+    settled: bool = False
+
+
+# How an attempt ended, as far as the circuit breaker is concerned.
+UP = "up"  # the upstream answered (a success, or an error that is the request's own: 4xx, 429)
+DOWN = "down"  # the upstream is failing (5xx, timeout, network): counts against it
+UNKNOWN = "unknown"  # nothing learned (cancelled, or an error on the proxy's side)
+
+
 class CircuitBreaker:
+    """Skips an upstream after ``threshold`` failed attempts in a row, for ``cooldown_s``; then
+    one trial attempt decides whether it is back.
+
+    Every attempt takes a :class:`Permit` with :meth:`acquire` and returns it with
+    :meth:`settle`. The trial is owned by its permit, so it always ends: an answer of any kind
+    closes the circuit, a failure opens it again, and an attempt that taught nothing (the
+    client went away) frees the trial for the next request.
+    """
+
     def __init__(self, threshold: int = 5, cooldown_s: float = 30.0, clock=time.monotonic) -> None:
         self.threshold = threshold
         self.cooldown_s = cooldown_s
@@ -267,29 +292,46 @@ class CircuitBreaker:
         self.failures = 0
         self.opened_at = 0.0
         self.trips = 0
-        self._trial = False
+        self._trial: Permit | None = None  # the trial in flight, while half-open
 
-    def allow(self) -> bool:
-        if self.state == "closed":
-            return True
+    def _cooled(self) -> None:
         if self.state == "open" and self.clock() - self.opened_at >= self.cooldown_s:
-            self.state, self._trial = "half_open", False
-        if self.state == "half_open" and not self._trial:
-            self._trial = True  # one request finds out whether the upstream is back
-            return True
-        return False
+            self.state, self._trial = "half_open", None
+
+    def available(self) -> bool:
+        """Whether :meth:`acquire` would grant a permit now (takes nothing)."""
+        self._cooled()
+        return self.state == "closed" or (self.state == "half_open" and self._trial is None)
+
+    def acquire(self) -> Permit | None:
+        """A permit for one attempt, or None while the circuit is open (or its trial is out)."""
+        self._cooled()
+        if self.state == "closed":
+            return Permit(trial=False)
+        if self.state == "half_open" and self._trial is None:
+            self._trial = Permit(trial=True)  # one request finds out whether the upstream is back
+            return self._trial
+        return None
 
     def remaining(self) -> float:
         return max(0.0, self.cooldown_s - (self.clock() - self.opened_at)) if self.state == "open" else 0.0
 
-    def success(self) -> None:
-        self.state, self.failures, self._trial = "closed", 0, False
-
-    def failure(self) -> bool:
-        """Record a failed attempt; True when this one opened the circuit."""
+    def settle(self, permit: Permit, outcome: str) -> bool:
+        """Hand back ``permit`` with how its attempt ended (``UP``, ``DOWN`` or ``UNKNOWN``).
+        True when this opened the circuit. Settling the same permit twice does nothing."""
+        if permit.settled:
+            return False
+        permit.settled = True
+        if permit.trial and self._trial is permit:
+            self._trial = None  # the trial is over whatever happened; a new one may start
+        if outcome == UP:
+            self.state, self.failures = "closed", 0
+            return False
+        if outcome != DOWN:
+            return False
         self.failures += 1
         if self.state == "half_open" or (self.state == "closed" and self.failures >= self.threshold):
-            self.state, self.opened_at, self._trial = "open", self.clock(), False
+            self.state, self.opened_at, self._trial = "open", self.clock(), None
             self.trips += 1
             return True
         return False
@@ -369,21 +411,16 @@ class Upstream:
         headers = self.headers(client_headers)
         last: UpstreamError | None = None
         for attempt in range(self.cfg.max_attempts):
-            if attempt and not self.breaker.allow():
-                break
             try:
-                result = await self._limited(payload, headers, on_delta, sink)
-                self.breaker.success()
-                return result
+                return await self._limited(payload, headers, on_delta, sink)
             except UpstreamError as e:
+                if e.kind == "circuit_open":  # the breaker refused this attempt
+                    raise last or e
                 e.upstream = e.upstream or self.name
                 last = e
                 _bump(self.stats, "upstream_errors")
                 if e.kind == "timeout":
                     _bump(self.stats, "timeouts")
-                if e.kind in UNHEALTHY and self.breaker.failure():
-                    _bump(self.stats, "breaker_trips")
-                    log.warning("circuit opened for %s after %d failures", self.name, self.breaker.failures)
                 if not e.retryable or attempt + 1 >= self.cfg.max_attempts or self.breaker.state == "open":
                     raise
                 wait = self.wait_for(e, attempt)
@@ -392,13 +429,16 @@ class Upstream:
                 _bump(self.stats, "retries")
                 log.info("retrying %s in %.1fs after %s", self.name, wait, e.kind)
                 await self.sleep(wait)
-        raise last or UpstreamError("circuit_open", "circuit open", 503, upstream=self.name,
-                                    retry_after=self.breaker.remaining())
+        raise last or self._refused()
+
+    def _refused(self) -> UpstreamError:
+        return UpstreamError("circuit_open", "circuit open", 503, upstream=self.name,
+                             retry_after=self.breaker.remaining())
 
     async def _limited(self, payload, headers, on_delta, sink) -> dict[str, Any]:
         sem = self._semaphore()
         if sem is None:
-            return await self._attempt(payload, headers, on_delta, sink)
+            return await self._guarded(payload, headers, on_delta, sink)
         if sem.locked():
             _bump(self.stats, "queued")
         self.waiting += 1
@@ -408,10 +448,28 @@ class Upstream:
             self.waiting -= 1
         try:
             self.in_flight += 1
-            return await self._attempt(payload, headers, on_delta, sink)
+            return await self._guarded(payload, headers, on_delta, sink)
         finally:
             self.in_flight -= 1
             sem.release()
+
+    async def _guarded(self, payload, headers, on_delta, sink) -> dict[str, Any]:
+        """One attempt under a circuit-breaker permit, which is settled however it ends."""
+        permit = self.breaker.acquire()
+        if permit is None:
+            raise self._refused()
+        outcome = UNKNOWN  # cancelled, or failed on the proxy's side: nothing learned
+        try:
+            result = await self._attempt(payload, headers, on_delta, sink)
+            outcome = UP
+            return result
+        except UpstreamError as e:
+            outcome = DOWN if e.kind in UNHEALTHY else UP  # a 4xx or 429 is an answer
+            raise
+        finally:
+            if self.breaker.settle(permit, outcome):
+                _bump(self.stats, "breaker_trips")
+                log.warning("circuit opened for %s after %d failures", self.name, self.breaker.failures)
 
     async def _attempt(self, payload: bytes, headers: dict[str, str], on_delta, sink=None) -> dict[str, Any]:
         cfg = self.cfg
@@ -429,7 +487,12 @@ class Upstream:
                     if raw.status >= 400:
                         raise classify(raw.status, raw.headers, await _read_body(raw), self.name)
                     if "text/event-stream" not in raw.headers.get("content-type", "text/event-stream"):
-                        result = json.loads(await _read_body(raw, as_text=True))  # upstream ignored stream
+                        text = await _read_body(raw, as_text=True)  # the upstream ignored stream: true
+                        try:
+                            result = json.loads(text)
+                        except ValueError as e:
+                            raise UpstreamError("server", f"HTTP {raw.status} with a body that is not JSON: "
+                                                          f"{text[:200]!r}", raw.status) from e
                         if sink is not None:
                             await sink.begin()
                             for event, data in message_events(self.spec.shape, result):
@@ -546,7 +609,7 @@ class UpstreamRouter:
                        on_delta: Callable[[str], Any] | None = None, sink: Any = None) -> dict[str, Any]:
         last: UpstreamError | None = None
         for i, up in enumerate(self.upstreams):
-            if not up.breaker.allow():
+            if not up.breaker.available():
                 continue
             if i:
                 _bump(self.stats, "fallbacks")

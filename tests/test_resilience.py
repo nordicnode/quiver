@@ -9,11 +9,15 @@ import pytest
 from quiver.proxy import LoadoutProxy
 from quiver.repetition import RepetitionDetector
 from quiver.resilience import (
+    DOWN,
+    UNKNOWN,
+    UP,
     CircuitBreaker,
     RawResponse,
     ResilienceConfig,
     Upstream,
     UpstreamError,
+    UpstreamRouter,
     UpstreamSpec,
     classify,
     retry_after,
@@ -246,14 +250,113 @@ async def test_breaker_trips_and_falls_back():
 def test_breaker_half_open_trial():
     now = [0.0]
     b = CircuitBreaker(threshold=2, cooldown_s=10, clock=lambda: now[0])
-    assert not b.failure() and b.failure() and b.state == "open" and not b.allow()
+    assert not b.settle(b.acquire(), DOWN) and b.settle(b.acquire(), DOWN) and b.state == "open"
+    assert b.acquire() is None
     now[0] = 11
-    assert b.allow() and not b.allow()  # one trial at a time
-    assert b.failure() and b.state == "open" and b.trips == 2  # the trial failed: open again
+    trial = b.acquire()
+    assert trial and trial.trial and b.acquire() is None  # one trial at a time
+    assert b.settle(trial, DOWN) and b.state == "open" and b.trips == 2  # the trial failed: open again
     now[0] = 22
-    assert b.allow()
-    b.success()
-    assert b.state == "closed" and b.allow()
+    trial = b.acquire()
+    b.settle(trial, UP)
+    assert b.state == "closed" and b.acquire()
+
+
+@pytest.mark.parametrize("outcome", [UP, UNKNOWN])
+def test_breaker_trial_that_does_not_fail_frees_the_circuit(outcome):
+    """A trial that gets an answer (even a 4xx) closes the circuit; one that teaches nothing
+    (cancelled) lets the next request be the trial. Either way the upstream is usable again."""
+    now = [0.0]
+    b = CircuitBreaker(threshold=1, cooldown_s=10, clock=lambda: now[0])
+    b.settle(b.acquire(), DOWN)
+    now[0] = 11
+    trial = b.acquire()
+    b.settle(trial, outcome)
+    b.settle(trial, DOWN)  # settling twice is harmless
+    assert b.available()
+    nxt = b.acquire()
+    assert nxt is not None and nxt.trial == (outcome == UNKNOWN)
+
+
+def _breaker_proxy_parts(script, clock, **kw):
+    http = FakeHttp(script)
+    up = Upstream(UpstreamSpec("https://up"), fast(**kw), http, clock=lambda: clock[0])
+    return http, up, UpstreamRouter([up])
+
+
+async def test_breaker_recovers_after_trial_request_fails_with_client_error():
+    clock = [0.0]
+    err = [b'{"error":{"message":"boom"}}']
+    bad = [b'{"error":{"type":"invalid_request_error","message":"bad"}}']
+    _, up, router = _breaker_proxy_parts([(500, {}, err), (500, {}, err), (400, {}, bad),
+                                          (200, {}, anthropic_stream(["hi"]))], clock,
+                                         breaker_threshold=2, breaker_cooldown_s=10, max_attempts=1)
+    for _ in range(2):
+        with pytest.raises(UpstreamError):
+            await router.complete({"messages": []}, {})
+    assert up.breaker.state == "open"
+    clock[0] = 11  # cooldown over: the next request is the trial
+    with pytest.raises(UpstreamError) as e:
+        await router.complete({"messages": []}, {})
+    assert e.value.kind == "client"
+    clock[0] = 1000
+    res = await router.complete({"messages": []}, {})
+    assert res["content"][0]["text"] == "hi"
+
+
+async def test_breaker_recovers_after_trial_request_is_cancelled():
+    clock = [0.0]
+    gate = asyncio.Event()
+    n = [0]
+
+    async def http(url, payload, headers, connect_s):
+        n[0] += 1
+        if n[0] == 1:
+            return RawResponse(500, {}, _chunks([b"{}"]), _noop)
+        if n[0] == 2:
+            await gate.wait()  # the trial hangs until the client goes away
+        return RawResponse(200, {"content-type": "text/event-stream"}, _chunks(anthropic_stream(["hi"])), _noop)
+
+    up = Upstream(UpstreamSpec("https://up"), fast(breaker_threshold=1, breaker_cooldown_s=10, max_attempts=1),
+                  http, clock=lambda: clock[0])
+    router = UpstreamRouter([up])
+    with pytest.raises(UpstreamError):
+        await router.complete({"messages": []}, {})
+    clock[0] = 11
+    t = asyncio.create_task(router.complete({"messages": []}, {}))
+    await asyncio.sleep(0.05)
+    t.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t
+    clock[0] = 1000
+    res = await router.complete({"messages": []}, {})
+    assert res["content"][0]["text"] == "hi"
+
+
+async def test_breaker_trial_with_a_non_json_200_body_is_settled():
+    """A 200 that is neither a stream nor JSON is an upstream fault, not a crash that leaks the trial."""
+    clock = [0.0]
+    _, up, router = _breaker_proxy_parts([(500, {}, [b"x"]),
+                                          (200, {"content-type": "text/html"}, [b"<html>captive portal</html>"]),
+                                          (200, {}, anthropic_stream(["hi"]))], clock,
+                                         breaker_threshold=1, breaker_cooldown_s=10, max_attempts=1)
+    with pytest.raises(UpstreamError):
+        await router.complete({"messages": []}, {})
+    clock[0] = 11
+    with pytest.raises(UpstreamError) as e:
+        await router.complete({"messages": []}, {})
+    assert e.value.kind == "server" and up.breaker.state == "open"  # the trial failed: open again
+    clock[0] = 30
+    assert (await router.complete({"messages": []}, {}))["content"][0]["text"] == "hi"
+
+
+async def _chunks(cs):
+    for c in cs:
+        yield c
+
+
+async def _noop():
+    pass
 
 
 async def test_all_upstreams_down_fails_fast_with_retry_after():
