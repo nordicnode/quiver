@@ -251,6 +251,7 @@ async def run_demo(name: str, tasks, cond: str, dense: str | None, data_dir: Pat
     cfg = Config(servers=demo_servers(),
                  settings=Settings(data_dir=data_dir, warm_start=0, max_tools=8, **kw))
     cfg.settings.named_server_cap = cap
+    cfg.settings.pin_definitions = False  # definitions pinned by an earlier run must not hold tools
     results: dict[int, list[tuple[bool, float]]] = {k: [] for k in KS_DEMO}
     mode = ""
     async with Gateway(cfg, usage=UsageStore()) as gw:
