@@ -71,6 +71,39 @@ Living report, updated as work lands. Newest first.
 **Decision:** default search model unchanged (`snowflake/snowflake-arctic-embed-m`): the
 outside rule fails (b) and the demo guard fails (d). The trained model stays an opt-in local
 model (`QUIVER_DENSE_MODEL`); a full-data (`--n 0`) run was not started.
+## 2026-12-30: hybrid (`auto`) as the dense default — evaluated, not adopted (negative result)
+
+**Done**
+- Pre-registered `evals/PREREG-hybrid-default.md` (written and committed before any run):
+  keyword vs hybrid (`snowflake/snowflake-arctic-embed-m` via fastembed, CPU) on the five
+  ToolRet dev sets, the eight blind ToolRet sets (ToolBench 0–199 and 200–399 at all 13,862
+  tools, ToolLens, ReverseChain, T-Eval step, AutoTools music, API-Bank, AppBench) and the
+  six demo sets, complete@5/@10 (demo @3/@5/@8), split by number of tools needed.
+- `scripts/experiments/realfix_eval.py`: exact complete counts, per-request details, one
+  index per identical corpus, a chunked SQLite vector cache for the dense embedder (a
+  13,862-tool ToolBench embedding resumes after interruption) and a flush after every set;
+  scoring and loadouts unchanged (keyword output byte-identical to the earlier run).
+- Raw numbers: `evals/hybrid-default/keyword.json`, `hybrid.json`; rule check and tables in
+  the pre-registration. Re-run on main `77e7982` (PR #9); identical to `f214389`. The
+  `quiver eval` resolver path gives the same demo complete@k as the runner.
+- No default changes. `settings.dense.backend` stays `none` (keyword); `auto` / `fastembed`
+  and the `dense` extra remain opt-in (PR #2's resolver and vector-cache fix unchanged).
+
+**Numbers vs main (keyword → hybrid, complete@5 / complete@10)**
+- ToolRet blind sum @5+@10: 498.3 → 541.2 (+42.9). ToolBench 0–199 35.0/48.0 → 34.5/45.5
+  (−0.5 / −2.5); ToolBench 200–399 28.0/39.5 → 31.0/44.0 (+3.0 / +4.5); ToolLens 9.0/15.0
+  → 9.5/14.5 (+0.5 / −0.5); ReverseChain 5.5/6.0 → 6.0/9.0 (+0.5 / +3.0); T-Eval step
+  38.0/64.0 → 38.0/64.0; AutoTools music 0.0/12.5 → 0.0/3.1 (0 / −9.4); API-Bank 38.6/43.6
+  → 41.6/50.5 (+3.0 / +6.9); AppBench 50.0/65.6 → 62.5/87.5 (+12.5 / +21.9).
+- Dev: tmdb 46.3/57.4 → 44.4/61.1; spotify 30.0/57.5 → 37.5/55.0; taskbench-daily
+  82.5/95.0 → 77.5/95.0; ultratool 26.0/46.0 → 24.5/46.5; apigen 75.0/81.5 → 85.0/90.5.
+- Demo blind complete@5/@8 (tasks): 21/23 → 22/24; blind2 24/26 → 26/28; blind3 28/29 →
+  28/29; blind4 18/19 → 18/19. Pooled blind–blind4: 86.7% → 89.5% @5, 92.4% → 95.2% @8.
+
+**Decision:** the pre-registered rule fails (b) — two blind sets drop more than 1.0 point at
+@10 (ToolBench 0–199 −2.5, AutoTools music −9.4) — and the new outside rule fails the same
+single-set clause (outside sum +42.9; pooled demo guard passes, +2.86 pts at @5 and @8).
+Keyword stays the default; `auto` stays opt-in.
 
 ## 2026-12-30: realistic demo schemas + learned grounding re-test (HANDOFF item 9, still opt-in)
 
