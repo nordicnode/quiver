@@ -126,7 +126,70 @@ PARAM_DOCS: dict[str, str] = {
 }
 
 
-def _schema(params: dict[str, tuple[str, str]], required: list[str]) -> dict[str, Any]:
+# Realistic schema metadata, declared the way MCP servers declare it: examples, defaults,
+# enums and formats for the values requests carry (dates, times, paths, URLs, channels,
+# issue keys, PR numbers, repo names, emails, IDs). The learned grounder reads these; the
+# lexical index does not, so retrieval on the regex path is unchanged.
+PARAM_META: dict[str, dict[str, Any]] = {
+    "owner": {"examples": ["octocat"]},
+    "repo": {"examples": ["Hello-World"]},
+    "path": {"examples": ["src/index.ts", "README.md", "package.json", "config.example.yaml",
+                          "docker-compose.yml", ".env"]},
+    "source": {"examples": ["old/report.txt"]},
+    "destination": {"examples": ["archive/report.txt"]},
+    "branch": {"examples": ["main", "feature/checkout"]},
+    "from_branch": {"examples": ["main"]},
+    "head": {"examples": ["feature/checkout"]},
+    "base": {"examples": ["main"]},
+    "sha": {"examples": ["main", "abc1234"]},
+    "state": {"enum": ["open", "closed", "all"]},
+    "merge_method": {"enum": ["merge", "squash", "rebase"]},
+    "issue_number": {"examples": [42]},
+    "pull_number": {"examples": [128]},
+    "job_id": {"examples": [123456789]},
+    "reviewers": {"items": {"type": S}, "examples": [["octocat", "hubot"]]},
+    "labels": {"items": {"type": S}, "examples": [["bug", "enhancement"]]},
+    "channel_id": {"examples": ["#general", "C01234567"]},
+    "thread_ts": {"examples": ["1700000000.123456"]},
+    "timestamp": {"examples": ["1700000000.123456"]},
+    "reaction": {"examples": ["thumbsup", "tada"]},
+    "limit": {"default": 100, "examples": [100]},
+    "command": {"examples": ["pytest -q", "npm install"]},
+    "cwd": {"examples": ["/home/user/project"]},
+    "sql": {"examples": ["SELECT * FROM users LIMIT 10"]},
+    "schema": {"default": "public", "examples": ["public"]},
+    "table": {"examples": ["users"]},
+    "url": {"format": "uri", "examples": ["https://example.com", "example.com", "https://app.example.com/dashboard"]},
+    "ref": {"examples": ["e12"]},
+    "full_page": {"default": False},
+    "time_min": {"format": "date-time", "examples": ["2026-01-15T09:00", "2026-01-15T09:00:00Z"]},
+    "time_max": {"format": "date-time", "examples": ["2026-01-15T17:00", "2026-01-15T17:00:00Z"]},
+    "start": {"format": "date-time", "examples": ["2026-01-15T09:00", "2026-01-15T09:00:00Z"]},
+    "end": {"format": "date-time", "examples": ["2026-01-15T10:00", "2026-01-15T10:00:00Z"]},
+    "attendees": {"items": {"type": S, "format": "email"}, "examples": [["ana@example.com", "ben@example.com"]]},
+    "event_id": {"examples": ["evt_1234567890"]},
+    "duration_minutes": {"default": 30, "examples": [30]},
+    "issue_key": {"examples": ["PROJ-123"]},
+    "project_key": {"examples": ["PROJ"]},
+    "issue_type": {"enum": ["Bug", "Task", "Story"]},
+    "transition": {"examples": ["In Progress", "Done"]},
+    "assignee": {"examples": ["ana@example.com"]},
+    "project": {"examples": ["backend"]},
+    "issue_id": {"examples": ["4501234567"]},
+    "all": {"default": False},
+    "container": {"examples": ["web", "redis"]},
+    "tail": {"default": 100, "examples": [100]},
+    "image": {"examples": ["nginx:latest", "redis:7"]},
+    "ports": {"items": {"type": S}, "examples": [["8080:80", "8080"]]},
+    "tag": {"examples": ["v1.2.3", "myapp:latest"]},
+}
+PARAM_META_BY_TOOL: dict[tuple[str, str], dict[str, Any]] = {
+    ("filesystem", "pattern"): {"examples": ["*.py", "**/*.md"]},
+    ("shell", "pattern"): {"examples": ["TODO", "def \\w+\\("]},
+}
+
+
+def _schema(params: dict[str, tuple[str, str]], required: list[str], server: str = "", tool: str = "") -> dict[str, Any]:
     props: dict[str, Any] = {}
     for k, (t, d) in params.items():
         d = d or PARAM_DOCS.get(k, "")
@@ -135,6 +198,12 @@ def _schema(params: dict[str, tuple[str, str]], required: list[str]) -> dict[str
             p["items"] = {"type": "string"} if k not in ("files", "edits", "fields") else {"type": "object"}
         if d:
             p["description"] = d
+        meta = PARAM_META_BY_TOOL.get((server, k)) or PARAM_META.get(k) or {}
+        for key, value in meta.items():
+            if key == "items" and t == A:
+                p["items"] = {**p["items"], **value}
+            else:
+                p[key] = value
         props[k] = p
     return {"type": "object", "properties": props, "required": required}
 
@@ -181,7 +250,7 @@ def build_server(name: str) -> Server:
         types.Tool(
             name=t,
             description=d,
-            input_schema=_schema(p, r),
+            input_schema=_schema(p, r, name, t),
             annotations=types.ToolAnnotations(read_only_hint=t.startswith(READ_ONLY_PREFIXES)),
         )
         for t, d, p, r in specs
@@ -210,5 +279,5 @@ def demo_records():
     out = []
     for server, specs in FLEET.items():
         for t, d, p, r in specs:
-            out.append(ToolRecord(server=server, name=t, description=d, input_schema=_schema(p, r)))
+            out.append(ToolRecord(server=server, name=t, description=d, input_schema=_schema(p, r, server, t)))
     return out
