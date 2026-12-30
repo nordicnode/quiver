@@ -2,6 +2,23 @@
 
 Living report, updated as work lands. Newest first.
 
+## 2026-12-30: Contamination check of the tool-tuned embedders (docs only)
+
+- `bench/embedders/CONTAMINATION.md`: per-set clean / overlapping verdicts for
+  `opentoolsearch-0.6b` (`ai3inc/opentoolsearch-embed-0.6b`) and `tool-embed-0.6b`
+  (`Lux1997/Tool-Embed-0.6B`) against all 35 ToolRet sets and the demo sets.
+- `opentoolsearch-0.6b` trained on ToolRet-Training with the authors' near-copy filter
+  against all 35 ToolRet sets (their report: 18,422 of 208,826 rows removed, 1,866 test
+  questions had a copy in train). `tool-embed-0.6b` trained on a 50k-row subsample of the
+  raw, unfiltered ToolRet-Training-20w: 14/200 requests of `toolbench-1k`, 38/400 of
+  ToolBench 0–399, 47/700 of ToolBench 400–1099 and 1/1,000 of apigen are verbatim
+  training rows; no copies of the other 31 ToolRet sets or the demo sets.
+- Consequence for `bench/embedders/GPU-RESULTS.md`: `toolbench-1k` is contaminated for
+  `tool-embed-0.6b` and in-distribution for `opentoolsearch-0.6b`; use the four clean
+  ToolRet tasks (tmdb, spotify, taskbench-daily, ultratool) and the demo sets to judge
+  the tool-tuned models. Clean-set mean complete@5 / @10: opentoolsearch 50.7 / 69.0,
+  tool-embed 44.6 / 60.7, qwen3-0.6b 37.6 / 56.1, arctic-m 29.4 / 44.8. No defaults changed.
+
 ## 2026-12-30: Size-aware default decision rule (design only, no default changed)
 
 - Added `docs/DECISION-RULE.md`: a paired bootstrap per outside set (paired per-request
