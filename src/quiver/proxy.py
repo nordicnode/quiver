@@ -78,6 +78,7 @@ from quiver.planner import Planner
 from quiver.resilience import ResilienceConfig, Upstream, UpstreamError, UpstreamRouter, UpstreamSpec
 from quiver.retrieval.hybrid import HybridRetriever
 from quiver.streaming import AnthropicRelay, Emit, OpenAIRelay, Relay, message_events, sse_text
+from quiver.tooltrim import trim_messages as trim_tool_messages
 
 log = logging.getLogger(__name__)
 
@@ -500,6 +501,8 @@ class LoadoutProxy:
         resilience: ResilienceConfig | None = None,
         http=None,
         capabilities: CapabilityCache | None = None,
+        trim_tool_results: bool = False,
+        tool_result_budget_chars: int = 8000,
     ) -> None:
         # No default provider: an upstream is given here or in the environment, or that wire
         # format is not served.
@@ -512,10 +515,12 @@ class LoadoutProxy:
         self.index = ToolIndex(retriever_factory, enrich)
         self.transport = transport  # for tests: an async callable(body, headers) -> dict
         self.cache_breakpoints = cache_breakpoints
+        self.trim_tool_results = trim_tool_results
+        self.tool_result_budget_chars = tool_result_budget_chars
         self.stats: dict[str, Any] = {
             "requests": 0, "searches": 0, "deferred_tools": 0, "healed_calls": 0, "breakpoints_added": 0,
             "upstream_requests": 0, "input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0,
-            "native_probes": 0, "native_fallbacks": 0,
+            "native_probes": 0, "native_fallbacks": 0, "tool_results_trimmed": 0, "tool_result_chars_saved": 0,
         }
         if mode not in MODES:
             raise ValueError(f"mode must be one of {', '.join(MODES)}")
@@ -531,6 +536,22 @@ class LoadoutProxy:
         self._routers: dict[str, UpstreamRouter] = {}
         for k in ("retries", "aborts", "breaker_trips", "fallbacks", "timeouts", "upstream_errors", "queued"):
             self.stats[k] = 0
+
+    def _trim_message_list(self, shape: str, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not self.trim_tool_results or self.tool_result_budget_chars <= 0:
+            return messages
+        return trim_tool_messages(messages, shape, self.tool_result_budget_chars, self.stats)
+
+    def _trimmed_body(self, body: dict[str, Any], shape: str) -> dict[str, Any]:
+        """A copy of ``body`` with oversized tool results trimmed for the outgoing request.
+        The client's request is never modified."""
+        messages = body.get("messages")
+        if not isinstance(messages, list):
+            return body
+        trimmed = self._trim_message_list(shape, messages)
+        if trimmed is messages:
+            return body
+        return {**body, "messages": trimmed}
 
     def upstream_for(self, shape: str) -> str:
         """The primary upstream URL for a wire shape ("anthropic" or "openai"); "" if none."""
@@ -646,9 +667,11 @@ class LoadoutProxy:
         """
         tools = body.get("tools") or []
         if len(tools) < self.defer_threshold or any(t.get("name") == SEARCH_TOOL for t in tools):
-            return body
+            return self._trimmed_body(body, "anthropic")
         client_breakpoints = _count_breakpoints(body)
         out = copy.deepcopy(body)
+        if isinstance(out.get("messages"), list):
+            out["messages"] = self._trim_message_list("anthropic", out["messages"])
         kept, deferred = [], []
         for t in out["tools"]:
             # Server tools, core tools and tools the client marked for caching stay in the prompt.
@@ -705,6 +728,8 @@ class LoadoutProxy:
         """Send the search tool, the core tools and what this conversation has loaded so far."""
         tools = body.get("tools") or []
         out = copy.deepcopy(body)
+        if isinstance(out.get("messages"), list):
+            out["messages"] = self._trim_message_list("anthropic", out["messages"])
         prefix, loaded = self._inline_history(body)
         for n in self._used_in_history(body):  # anything already called stays available
             if n not in loaded:
@@ -780,7 +805,7 @@ class LoadoutProxy:
         tools = body.get("tools") or []
         small = len(tools) < self.defer_threshold or any(t.get("name") in INTERNAL for t in tools)
         if small:
-            return await self._send(body, headers)
+            return await self._send(self._trimmed_body(body, "anthropic"), headers)
         mode = self.mode_for("anthropic", body.get("model"))
         if mode == "pinned":
             return await self._pinned(AnthropicShape(), body, headers)
@@ -890,7 +915,7 @@ class LoadoutProxy:
         shape = OpenAIShape()
         tools = shape.tools(body)
         if len(tools) < self.defer_threshold or any(t.name in INTERNAL for t in tools):
-            return await self._send(body, headers, "openai")
+            return await self._send(self._trimmed_body(body, "openai"), headers, "openai")
         return await self._pinned(shape, body, headers)
 
     async def _messages_inline(self, body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
@@ -937,13 +962,15 @@ class LoadoutProxy:
                  shape.make_tool(CALL_TOOL, CALL_DESCRIPTION, CALL_SCHEMA)] + [d.raw for d in core]
         return canonical(tools), deferrable
 
-    def _replay(self, shape: Shape, msgs: list[dict[str, Any]], seed: str, dispatchable: set[str]):
+    def _replay(self, shape: Shape, msgs: list[dict[str, Any]], seed: str, dispatchable: set[str],
+                trimmed: list[dict[str, Any]] | None = None):
         """The client's history as the upstream saw it: hidden turns put back from the ledger,
-        real calls of searched tools put back into ``quiver_call`` form."""
+        real calls of searched tools put back into ``quiver_call`` form. Ledger identity is
+        computed from the client's original messages; ``trimmed`` only changes what is sent."""
         out: list[dict[str, Any]] = []
         h = seed
         hits = 0
-        for m in msgs:
+        for idx, m in enumerate(msgs):
             c = shape.canon(m)
             turn = self.ledger.get(Ledger.key(h, c)) if shape.is_assistant(m) else None
             if turn is not None:
@@ -954,7 +981,8 @@ class LoadoutProxy:
                     call, call.name, call.args if call.args is not None else {})
                     if call.name in dispatchable else call.raw))
             else:
-                out.append(copy.deepcopy(m))
+                source = trimmed[idx] if trimmed is not None and idx < len(trimmed) else m
+                out.append(copy.deepcopy(source))
             h = chain(h, c)
         self.stats["ledger_hits"] = self.stats.get("ledger_hits", 0) + hits
         return out, h
@@ -1039,7 +1067,9 @@ class LoadoutProxy:
         # Everything that comes before the messages is part of the key: the same history over
         # a different catalog or system prompt is a different conversation.
         seed = chain(dumps(tools), chain(dumps([[d.name, d.description] for d in deferrable]), shape.seed(body)))
-        upstream_msgs, prefix = self._replay(shape, body.get("messages") or [], seed, dispatchable)
+        msgs = body.get("messages") or []
+        trimmed = self._trim_message_list(shape.name, msgs)
+        upstream_msgs, prefix = self._replay(shape, msgs, seed, dispatchable, trimmed)
         work = {k: v for k, v in body.items() if k not in ("tools", "messages", "stream", "stream_options")}
         work["tools"] = tools
         work["messages"] = upstream_msgs
@@ -1143,8 +1173,7 @@ class LoadoutProxy:
                            mode: str) -> None:
         policy: _Live
         if mode == "pass":  # too few tools for search
-
-            work, policy = body, _Live()
+            work, policy = self._trimmed_body(body, shape.name), _Live()
         elif mode == "pinned":
             req = self._pinned_setup(shape, body)
             work, policy = req.work, _PinnedLive(self, shape, req)

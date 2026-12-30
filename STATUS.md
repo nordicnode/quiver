@@ -58,6 +58,60 @@ Living report, updated as work lands. Newest first.
   mapping, provider type mapping). 317 tests pass, ruff clean. No retrieval change; no blind
   run.
 
+## 2026-12-29: query-aware tool-result trimming in the proxy (HANDOFF item 8a, opt-in)
+
+**Done**
+- `src/quiver/tooltrim.py` trims oversized tool-result text in the conversation history
+  before the proxy forwards a request upstream, for both wire formats: `tool_result` blocks
+  in user messages (`/v1/messages`) and `role: "tool"` messages (`/v1/chat/completions`).
+  Only tool-result text is touched; text messages, assistant messages and results under the
+  budget pass through unchanged. **Opt-in (default off)** so the default path is byte-identical
+  to main.
+- Query-aware and principled, no word lists: each result is trimmed relative to the latest
+  user text *before* it. Lines / JSON list items / JSON dict fields / whitespace chunks of a
+  huge single line are scored by IDF-weighted overlap of the query tokens (the `quiver.text`
+  tokenizer) and chosen to fit the budget with head and tail anchors. JSON output stays valid
+  JSON (`_quiver_trimmed` root marker plus per-list/dict omission markers); text gaps get an
+  inline marker that names the total, e.g. `[quiver: tool result trimmed; 194 of 400 lines
+  (10,160 chars) omitted; 21,089 chars original, budget 1,200]`. Lists say `K of N items
+  omitted`, chunks `K of N chunks (M chars) omitted`, dict fields `K of N fields omitted`,
+  so count questions remain answerable. Output never exceeds the budget (markers included).
+- Deterministic and prompt-cache-safe: the query is the user text before the result (later
+  turns do not change earlier bytes), trimming happens on the outgoing copy only, the
+  client's history is never mutated, and the pinned-mode ledger keys and replays from the
+  client's original messages, so replay stays byte-for-byte identical.
+- Configurable: `--trim-tool-results` / `--no-trim-tool-results`, `--tool-result-budget-chars
+  N`, else `proxy.trim_tool_results` (default false) and `proxy.tool_result_budget_chars`
+  (default 8000) in `quiver.yaml`. `/quiver/stats` gains `tool_results_trimmed` and
+  `tool_result_chars_saved`. Streamed requests get the same trimmed history.
+- Review round 1 fixes: quadratic neighbour scan replaced with set membership and prefix
+  sums; deeply nested JSON falls back to text trimming (`RecursionError` caught, depth bound
+  24); zero-budget text parts are omitted within the shared budget.
+- Tests: `tests/test_proxy_trim.py` (23: both formats, streaming, pinned byte-identical replay
+  and prefix chain, marker correctness and totals, no-op below budget and when off, default
+  leaves history bytes unchanged, query relevance and isolation, omitted-secret canary,
+  config/CLI, fixture savings, answer survival through the proxy) and
+  `tests/realistic_payloads.py` (JSON API response, log dump, HTML page, CSV table;
+  deterministic). 320+ tests pass, ruff clean. Docs: HOW-IT-WORKS (Tool-result trimming,
+  opt-in), CONFIGURATION (proxy settings and flags), `evals/PREREG-tool-trim.md` (accuracy
+  gate for any default flip).
+
+**Numbers on the realistic fixtures (default budget 8000 chars; tokens estimated as chars/4)**
+
+| Payload | Before | After | Saved | Tokens before → after |
+|---|---|---|---|---|
+| JSON API response (140 orders) | 129,453 chars | 7,648 | 94.1% | ~32,364 → ~1,912 |
+| Log dump (1,400 lines) | 143,061 chars | 7,954 | 94.4% | ~35,766 → ~1,989 |
+| HTML help center | 86,059 chars | 3,991 | 95.4% | ~21,515 → ~998 |
+| CSV table (520 rows) | 42,231 chars | 7,906 | 81.3% | ~10,558 → ~1,977 |
+| **Total** | **400,804 chars** | **27,499** | **93.1%** | **~100,201 → ~6,875** |
+
+At a 4,000-char budget the total is 13,518 chars (96.6% saved). Fixture-level answer check:
+4/4 payloads answer the query correctly from both the untrimmed and the trimmed result at
+the default budget, and a follow-up turn still succeeds. Main forwards these 400,804 chars
+untouched; with the feature off (the default) the proxy output is byte-identical to main.
+
+
 ## 2026-12-29: learned fusion weights (HANDOFF item 1, opt-in)
 
 **Done**
