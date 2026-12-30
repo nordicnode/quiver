@@ -90,6 +90,13 @@ accuracy is only level with BM25 on outside sets.
    test set, then a LiveMCPBench run.
 9. **Grounding as default.** Needs realistic example values in the demo fleet's schemas,
    then a new pre-registered blind run. Only then remove the regexes in `signals.py`.
+10. **Distill a tool-tuned embedder** (after the contamination check in QUIV-18). If
+    opentoolsearch-0.6b is clean against our held-out sets, distil it into a small student
+    (arctic-embed-s or bge-small size) with it as teacher on public training queries only,
+    targeting most of its quality within the light default budget (<=150 MB model, <=500 MB
+    RAM, p50 <=50 ms on a 4-core CPU). Pre-register `evals/PREREG-*.md` before training; GPU
+    work one job at a time. Any switch of the default search model is still decided under
+    the size-aware rule in §5.
 
 ## 5. How to measure (do not skip)
 
