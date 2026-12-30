@@ -52,8 +52,6 @@ from pathlib import Path
 WT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(WT / "src"), str(WT / "scripts")]
 
-from toolret_eval import load, score
-
 from quiver.catalog import ToolRecord
 from quiver.config import Config, Settings
 from quiver.gateway import Gateway
@@ -194,6 +192,8 @@ def _summarise(results: dict[int, list[tuple[bool, float]]], queries) -> dict:
 def outside_data(set_name: str, limit: int, offset: int, grouping: str,
                  dense: str | None = None):
     """The records, requests and data hash of one outside set, as the gateway will see them."""
+    from toolret_eval import load  # pyarrow is a script dependency, not a package dependency
+
     recs, queries = load(Path(DATA), set_name, limit, 7, offset)
     dense_mode = bool(dense and dense != "none")
     if dense_mode and (set_name in HYBRID_EXCLUDED or len(recs) > MAX_DENSE_TOOLS):
@@ -206,6 +206,8 @@ def outside_data(set_name: str, limit: int, offset: int, grouping: str,
 
 async def run_outside(set_name: str, recs: list[ToolRecord], queries, cond: str, dense: str | None,
                       data_dir: Path, dh: str, ks=KS_OUTSIDE) -> dict:
+    from toolret_eval import score
+
     dense_mode = bool(dense and dense != "none")
     by_q = {r.qualified: r.source_id for r in recs}
     cap = apply_condition(cond)
@@ -243,6 +245,8 @@ async def run_outside(set_name: str, recs: list[ToolRecord], queries, cond: str,
 
 
 async def run_demo(name: str, tasks, cond: str, dense: str | None, data_dir: Path, dh: str) -> dict:
+    from toolret_eval import score
+
     from quiver.demo import demo_servers
 
     cap = apply_condition(cond)
