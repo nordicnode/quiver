@@ -13,7 +13,10 @@ fix the file, open a PR, tell Slack"). Quiver plans the whole task instead.
 - **Whole-task planning.** The request is split into steps. Quiver retrieves tools per step
   and for the request as a whole, then fills the loadout step by step so no step is left
   without a tool. Detail fragments ("with the logs attached") are merged into their step,
-  and a step must fit the whole request to count.
+  and a step must fit the whole request to count. With `QUIVER_SPLIT=1` (off by default), a
+  fragment with no catalog action word stays its own step when its keyword top tool is
+  outside the top 5 of the step it would merge into; it won on ToolBench but lost on
+  T-Eval step at 10, so it is opt-in (see `evals/PREREG-splitting.md`).
 - **Hybrid retrieval.** BM25 with field weights and an everyday-words lexicon, plus a local
   embedding model (snowflake-arctic-embed-m via fastembed, CPU only), fused with reciprocal
   rank fusion (k=20). Quiver runs keyword-only by default; with the `dense` extra installed,

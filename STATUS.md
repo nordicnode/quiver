@@ -2,6 +2,46 @@
 
 Living report, updated as work lands. Newest first.
 
+## 2026-12-29: request splitting by retrieval evidence (opt-in, `QUIVER_SPLIT`)
+
+**Done**
+- **Request splitting (variant B, opt-in).** In `Planner`/`decompose`, with `QUIVER_SPLIT=1`
+  a fragment that names no catalog action word stays its own step when its top keyword
+  (BM25) tool is not among the top 5 tools of the step it would merge into. Keyword-only
+  evidence: one retrieval call for the fragment's top tool and one cached call for the
+  target step's top 5; no new regex or word lists. Plain `decompose(task)` and
+  `decompose(task, actions=...)` without a retriever keep the current behaviour. Off by
+  default; main is unchanged without the flag. Pre-registered in
+  `evals/PREREG-splitting.md`.
+- **Evaluation runner** (`scripts/experiments/realfix_eval.py`) reports complete@5/@10 split
+  by number of tools needed (1, 2, 3+); raw results in `evals/real-fixes/splitting-main.json`
+  and `evals/real-fixes/splitting-v1.json`.
+- **Tests** (`tests/test_splitting.py`): a fragment outside the merged step's top 5 stays
+  its own step; a detail fragment inside the top 5 still merges; `QUIVER_SPLIT` toggles it.
+  291 tests pass, `ruff check src tests scripts` clean.
+
+**Numbers (keyword-only, complete@5 / complete@10, main → variant)**
+- Dev: tmdb 46.3/57.4 → same; spotify 30.0/57.5 → same; taskbench-daily 82.5/95.0 →
+  85.0/95.0 (+2.5/0); ultratool 26.0/46.0 → 25.5/43.0 (−0.5/−3.0); apigen 75.0/81.5 →
+  74.0/81.0 (−1.0/−0.5); demo heldout 70/90/100 → same, tuned 68/84/96 → same. Dev sum
+  @5+@10 597.2 → 594.7.
+- Blind (run once): ToolBench 0–199 35.0/48.0 → 36.5/48.0; 200–399 28.0/39.5 → 29.0/38.5;
+  ToolLens 9.0/15.0 → 10.0/14.0; ReverseChain 5.5/6.0 → same; T-Eval step 38.0/64.0 →
+  38.0/62.0; AutoTools music 0.0/12.5 → same; API-Bank 38.6/43.6 → same; AppBench
+  50.0/65.6 → same. Blind sum @5+@10 498.3 → 497.8 (−0.5; @5 +3.5, @10 −4.0). Demo blind
+  1–4 unchanged (68/84/92, 60/80/87, 80/93/97, 80/90/95).
+
+**Decision**
+- Rule (a) fails (blind sum −0.5), (b) fails (T-Eval step −2.0 at @10; ToolBench 200–399 and
+  ToolLens −1.0 at @10), (c) passes (no demo blind loss). Ships **opt-in** behind
+  `QUIVER_SPLIT=1`; not on by default.
+- Example "read my notes file and remember who the budget owner is": the fragment now stays
+  its own step (top `deepwiki__read_wiki_contents` is outside the filesystem step's top 5),
+  but the loadout still misses the memory write tool; offline real-server suite 8/12 on
+  both settings.
+- Dev loss causes left as follow-up: value/number fragments split on commas and lexical
+  noise takes slots; >6 split steps can push action steps past `max_intents=6`.
+
 ## 2026-12-29: dense-default (HANDOFF item 4)
 
 **Done**

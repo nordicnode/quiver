@@ -119,12 +119,17 @@ class Pick:
 _ABBREV = re.compile(r"\b(Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|approx|No)\.", re.IGNORECASE)
 
 
-def decompose(task: str, max_intents: int = 6, actions: set[str] | None = None) -> list[str]:
+def decompose(
+    task: str, max_intents: int = 6, actions: set[str] | None = None, retriever=None
+) -> list[str]:
     """Split a request into the steps it asks for.
 
     With ``actions`` (the action words of the catalog, see ``Planner.actions``), a fragment
     that asks for nothing ("checking out on March 25th", "including Ginza") is a detail of
-    the step before it, not a step of its own, and is merged back into it.
+    the step before it, not a step of its own, and is merged back into it. With a
+    ``retriever`` too (keyword-only BM25, see evals/PREREG-splitting.md), such a fragment
+    stays its own step when its top tool is outside the top 5 of the step it would merge
+    into: its retrieval adds evidence that step does not have.
     """
     text = _ABBREV.sub(lambda m: m.group(0)[:-1], task)
     parts = [p.strip(" ,") for p in _SPLIT.split(text) if p and p.strip(" ,")]
@@ -139,9 +144,13 @@ def decompose(task: str, max_intents: int = 6, actions: set[str] | None = None) 
     intents = [i for i in intents if len(tokenize(i)) >= 1]
     if actions is not None and intents:
         merged: list[str] = []
+        top5: dict[str, set[str]] = {}
         for i in intents:
             if merged and not _has_action(i, actions):
-                merged[-1] = f"{merged[-1]}, {i}"
+                if retriever is not None and _adds_need(i, merged[-1], retriever, top5):
+                    merged.append(i)
+                else:
+                    merged[-1] = f"{merged[-1]}, {i}"
             else:
                 merged.append(i)
         intents = merged
@@ -170,6 +179,24 @@ def _has_action(fragment: str, actions: set[str]) -> bool:
     return bool(set(tokenize(fragment)) & actions)
 
 
+def _keyword_hits(retriever, text: str, limit: int) -> list[str]:
+    bm25 = getattr(retriever, "bm25", None)
+    search = bm25.search if bm25 is not None else retriever.search
+    return [k for k, _ in search(text, limit)]
+
+
+def _adds_need(fragment: str, step: str, retriever, top5: dict[str, set[str]]) -> bool:
+    top = _keyword_hits(retriever, fragment, 1)
+    if not top:
+        return False
+    if step not in top5:
+        top5[step] = set(_keyword_hits(retriever, step, 5))
+    return top[0] not in top5[step]
+
+
+_SPLIT_DEFAULT = "0"  # decided by the pre-registered blind rule (evals/PREREG-splitting.md)
+
+
 class Planner:
     def __init__(
         self, catalog: Catalog, retriever: HybridRetriever, usage: UsageStore | None = None, floor: float = 0.35
@@ -180,6 +207,8 @@ class Planner:
         self.carry_app = True  # a later step that names no app inherits the app named earlier
         self.action_words = os.environ.get("QUIVER_ACTIONS", "hand")
         self.merge_steps = True
+        # Request splitting by retrieval evidence (evals/PREREG-splitting.md), QUIVER_SPLIT.
+        self.split_needs = os.environ.get("QUIVER_SPLIT", _SPLIT_DEFAULT) not in ("0", "", "off", "false")
         self.whole_first = True
         self.use_signals = True
         self._vocab: AppVocabulary | None = None
@@ -415,7 +444,9 @@ class Planner:
     ) -> tuple[list[str], Literals, dict[str, int], list[list[tuple[str, float]]]]:
         """The task's steps and each step's ranked candidates, as planning computes them."""
         exclude = exclude or set()
-        intents = decompose(task, actions=self.actions() if (self.use_signals and self.merge_steps) else None)
+        actions = self.actions() if (self.use_signals and self.merge_steps) else None
+        intents = decompose(task, actions=actions,
+                            retriever=self.retriever if (actions is not None and self.split_needs) else None)
         entities = self.literals(task)
         task_aff = self.vocab().affinity(task) if self.use_signals else {}
         if hasattr(self.retriever, "prime"):
