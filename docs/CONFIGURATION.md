@@ -58,6 +58,7 @@ settings:
   expose: loadout                  # loadout (recommended) | meta | all
   max_tools: 8                     # tools loaded per search
   max_per_server: 5                # at most this many slots per server, unless the task names it (default 60% of max_tools; 0: off)
+  named_server_cap: false          # true: a named server gets max(max_per_server, steps it is top for), case-insensitive name match; off by default (evals/PREREG-named-server-cap.md)
   pinned: [github__get_me]         # tools that are always loaded
   dense: { backend: none }         # none (default) | fastembed (needs dense extra) | auto (if installed)
   result_budget_chars: 12000       # longer results are trimmed, with a handle to page through
