@@ -224,6 +224,12 @@ def cmd_proxy(args) -> None:
     if not (upstream or openai_upstream):
         sys.exit(NO_UPSTREAM)
     mode = args.mode or cfg.proxy.mode or "auto"
+    trim_tool_results = (args.trim_tool_results if args.trim_tool_results is not None
+                         else cfg.proxy.trim_tool_results)
+    tool_result_budget = (args.tool_result_budget_chars if args.tool_result_budget_chars is not None
+                          else cfg.proxy.tool_result_budget_chars)
+    if tool_result_budget <= 0:
+        sys.exit("--tool-result-budget-chars must be a positive whole number")
 
     import uvicorn
 
@@ -258,7 +264,8 @@ def cmd_proxy(args) -> None:
     proxy = LoadoutProxy(upstream=upstream, openai_upstream=openai_upstream, core=args.core,
                          max_tools=args.k, retriever_factory=factory, mode=mode, enrich=expander.apply,
                          cache_breakpoints=not args.no_cache_breakpoints, resilience=res,
-                         capabilities=CapabilityCache(cache_path or None))
+                         capabilities=CapabilityCache(cache_path or None),
+                         trim_tool_results=trim_tool_results, tool_result_budget_chars=tool_result_budget)
     base = f"http://{args.host}:{args.port}"
     if proxy.upstream:
         how = proxy.mode
@@ -352,6 +359,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--default-max-tokens", type=int, default=8192,
                    help="output cap applied when the client sets none (0: none)")
     p.add_argument("--no-cache-breakpoints", action="store_true", help="native mode: don't add cache_control marks")
+    p.add_argument("--trim-tool-results", action=argparse.BooleanOptionalAction, default=None,
+                   help="trim oversized tool results in the conversation before forwarding upstream "
+                        "(default: on; --no-trim-tool-results turns it off)")
+    p.add_argument("--tool-result-budget-chars", type=int, default=None, metavar="N",
+                   help="character budget for each tool result in the conversation history (default: 8000)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8787)
     p.add_argument("--allow-origin", action="append", default=[], metavar="ORIGIN",

@@ -183,6 +183,40 @@ name:
 `--mode native|pinned|inline` skips the check. Tools are serialised canonically (sorted keys,
 core tools sorted by name), so equal catalogs give equal bytes.
 
+### Tool-result trimming
+
+The gateway trims results before the model sees them; the proxy never sees the gateway's
+output, so a large tool result in the app's history would otherwise ride along in every later
+upstream request. The proxy now trims oversized tool-result text on the way out, in both wire
+formats: `tool_result` blocks in user messages (`/v1/messages`) and `role: "tool"` messages
+(`/v1/chat/completions`). Nothing else is touched: text messages, assistant messages, tool
+calls, results under the budget (`proxy.tool_result_budget_chars`, 8000 characters by
+default) and binary `tool_result` blocks pass through unchanged.
+
+What a trim keeps is relative to the user's task (the latest user text before that result):
+
+- **JSON stays JSON.** Lists keep the first and last items and the items whose tokens match
+the query best; huge objects keep their fields and trim large values in place (strings are
+split into chunks and scored like lines). Every list/dict that loses material gets a marker
+item, and the root gets a `_quiver_trimmed` marker with the omitted character count.
+- **Text keeps head, tail and relevant lines.** Lines are scored by IDF-weighted overlap of
+the query's tokens (the `quiver.text` tokenizer, no word lists). A long single line (minified
+HTML, JSON that does not parse) is split at whitespace into chunks and treated the same way.
+Every gap is replaced by an inline `[quiver: tool result trimmed; N lines (M chars) omitted;
+K chars original, budget B]` marker, so the model can tell what was cut, and the output is
+never longer than the budget.
+
+The trim is deterministic and prompt-cache-safe. The query for a result is the user text
+before it, not anything after it, so appending later turns never changes the bytes of earlier
+messages; the same conversation trims to the same characters every time. Trimming happens on
+the copy sent upstream: the app's history is not mutated, and the pinned-mode ledger keys
+and replays from the client's original messages, so its byte-for-byte replay (and the
+provider's prompt cache) still holds. On/off and budget come from `--no-trim-tool-results`
+and `--tool-result-budget-chars N`, else `proxy.trim_tool_results` and
+`proxy.tool_result_budget_chars` in `quiver.yaml`. Streamed requests get the same trimmed
+history as non-streamed ones. `/quiver/stats` counts `tool_results_trimmed` and
+`tool_result_chars_saved`.
+
 ## Streaming
 
 When the app asks for a stream (`"stream": true`), the proxy passes the answer on while the

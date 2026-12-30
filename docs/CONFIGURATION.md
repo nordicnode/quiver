@@ -75,6 +75,8 @@ proxy:                             # quiver proxy (flags and environment variabl
   openai_upstream: https://api.your-provider.com/v1   # OpenAI-compatible API
   # upstream: https://api.your-provider.com           # Anthropic-format API
   mode: auto                       # auto | native | pinned | inline
+  trim_tool_results: true          # trim oversized tool results in history before forwarding
+  tool_result_budget_chars: 8000   # per-result character budget when trimming
 ```
 
 `${VAR}` is expanded from the environment; an unset variable is an error that names where it
@@ -176,6 +178,8 @@ exits and shows an example. A request in a format with no upstream gets a 404.
 | `--max-concurrency N` | `0` (no limit) | Requests in flight per upstream; the rest wait in the proxy |
 | `--default-max-tokens N` | `8192` | Output cap when the client sets none (`0`: none). Sent as `max_tokens` to Anthropic-format upstreams and as `max_completion_tokens` to OpenAI-format ones; an OpenAI-compatible server that refuses that field gets `max_tokens` instead (or no cap), and the proxy remembers which one it took in the capability cache |
 | `--no-cache-breakpoints` | off | Native mode: don't add `cache_control` marks |
+| `--trim-tool-results`, `--no-trim-tool-results` | on | Trim oversized tool results in the conversation history before forwarding upstream (both formats; see [HOW-IT-WORKS.md](HOW-IT-WORKS.md#tool-result-trimming)). Overrides `proxy.trim_tool_results` |
+| `--tool-result-budget-chars N` | `8000` | Character budget for each trimmed tool result (markers included). Overrides `proxy.tool_result_budget_chars` |
 
 `GET http://127.0.0.1:8787/quiver/stats` returns the proxy's counters.
 
