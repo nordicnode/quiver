@@ -102,6 +102,19 @@ accuracy is only level with BM25 on outside sets.
   the blind sets, the metric (complete@5 and @10, split by number of tools needed) and the
   keep/drop rule. Run blind sets once, after freezing settings. Report every number, wins and
   losses.
+- **Decision rule for shipping a default (owner's rule, 2026-12-30).** Outside benchmarks
+  decide; the demo blind sets are a regression guard only, because they are small, have been
+  read many times and were written alongside the hand rules being replaced.
+  - *Outside (decides).* A change can become a default when the summed complete@5 +
+    complete@10 across the held-out ToolRet sets improves on main and no single outside set
+    drops by more than 1 point at either k.
+  - *Demo guard (blocks only).* Pool all demo blind sets (blind to blind4, about 105 tasks;
+    a new blind set written for the run joins the pool and is stated in the
+    pre-registration). Block a default only if the pooled set drops by more than 3% of tasks
+    at k=5 or k=8, or any single task class collapses (for example the 1-tool bucket).
+  - Write the tolerances down in the pre-registration before any run and never adjust them
+    after seeing results. Fresh confirmation data is prepared and committed before the run.
+    `evals/PREREG-decision-rule.md` is the first run under this rule.
 - Commands:
   - `PYTHONPATH=src python -m pytest -q` and `ruff check src tests scripts`
   - `quiver eval -k 8` (demo sets), add `--dense` for hybrid
