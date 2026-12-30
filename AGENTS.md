@@ -12,13 +12,23 @@ Start with `docs/HANDOFF.md` (current state and the ordered to-do list), then
 - Every retrieval change is measured. Tune on dev sets only; confirm on held-out and blind
   sets that were fixed before the change. Pre-register in `evals/PREREG-*.md` before code.
 - Shipping defaults is decided on outside benchmarks (ToolRet, ToolBench), never on our own
-  sets. A change becomes a default when the summed complete@5 + complete@10 across the
-  held-out ToolRet sets improves and no single outside set drops by more than 1 point at
-  either k. The demo blind sets are a regression guard only: pool all of them (blind to
-  blind4, about 105 tasks) and block a default only if the pooled set drops by more than 3%
-  of tasks at k=5 or k=8, or any single task class collapses (for example the 1-tool
-  bucket). Write the tolerances down before any run and never adjust them after seeing
-  results.
+  sets. Size-aware rule (full design: `docs/DECISION-RULE.md`; applies to **future**
+  decisions only — the already-seen fusion / split / named_cap results must not be
+  re-decided under it):
+  - Per outside set and k in {5, 10}, the statistic is the paired per-request complete@k
+    difference in percentage points (variant minus main). Paired bootstrap resampling of
+    requests within each set (same indices for both arms), B = 10,000, 95% percentile
+    interval, fixed seed.
+  - *Pooled (improves).* Summed complete@5 + complete@10 across the held-out outside sets
+    must have its bootstrap interval's lower bound strictly above 0.
+  - *No set drops.* A set/k blocks when the upper bound of its paired bootstrap interval is
+    below -1.0 percentage points; the bound is the `1 - 0.05/M` percentile (Bonferroni over
+    M = 2 × sets tests). Small sets are noisy and can only block on large consistent drops;
+    large sets can be confident of a small drop without blocking inside the 1-point margin.
+  - *Demo guard (blocks only).* Pool all demo blind sets (blind to blind4, about 105 tasks)
+    and block a default only if the pooled set drops by more than 3% of tasks at k=5 or k=8
+    or any single task class collapses (for example the 1-tool bucket). Unchanged.
+  - Write the tolerances down before any run and never adjust them after seeing results.
 - Report every number honestly, including losses. Never overclaim in the README.
 - Quiver works with any model provider. Never add a default provider or a list of provider
   or model names; detect capabilities instead.
