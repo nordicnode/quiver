@@ -26,7 +26,7 @@ def toolret(task):
         recs = keep + rest[: size - len(keep)]
     else:
         recs, queries = load(TOOLRET, task, TASKS[task], 7)
-    docs = [doc_text(r, examples=False) for r in recs]
+    docs = [doc_text(r) for r in recs]
     ids = [r.source_id for r in recs]
     return ids, docs, queries
 
@@ -42,6 +42,6 @@ def demo(with_examples: bool):
         for r in recs:
             r.expansions = list(bypre.get(r.qualified, []))
     ids = [r.qualified for r in recs]
-    docs = [doc_text(r, examples=with_examples) for r in recs]
+    docs = [doc_text(r) for r in recs]
     qs = [(q, list(n)) for q, n in BLIND + BLIND2 + HELDOUT]
     return ids, docs, qs
