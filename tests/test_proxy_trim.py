@@ -422,3 +422,49 @@ def test_realistic_payloads_are_trimmed_and_keep_the_answer():
     assert total_before > 300_000
     assert total_after < total_before * 0.1
     assert estimate_tokens("x" * total_before) > 50_000
+
+
+# ---------------------------------------------------------------- review fixes (round 1)
+
+
+def test_many_matching_lines_trim_quickly():
+    """Hundreds of matching lines used to trigger a quadratic membership scan."""
+    import time
+
+    text = "\n".join(f"2026-12-29 ERROR something failed line {i} with extra padding text here"
+                     for i in range(15_000))
+    start = time.monotonic()
+    out = trim_tool_result(text, "error failed", 1500)
+    assert len(out) <= 1500
+    assert time.monotonic() - start < 5.0
+
+
+def test_deeply_nested_json_falls_back_to_text_instead_of_raising():
+    deep = "[" * 5000 + "]" * 5000
+    out = trim_tool_result(deep, "anything", 500)
+    assert len(out) <= 500 and "omitted" in out
+    # Parseable nesting beyond the trimmer's depth bound still gives valid JSON within budget.
+    node: object = 1
+    for _ in range(300):
+        node = [node, "padding " * 20]
+    out = trim_tool_result(json.dumps(node), "padding", 500)
+    assert len(out) <= 500
+    assert isinstance(json.loads(out), list)
+
+
+def test_multi_part_tool_result_shares_the_budget_without_leaking_zero_parts():
+    big = "x" * 5000
+    messages = [{"role": "user", "content": "query"},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a", "content": [
+                    {"type": "text", "text": big}, {"type": "text", "text": "y" * 5000}]}]}]
+    for budget in (1, 2, 10, 300, 1500):
+        out = trim_messages(messages, "anthropic", budget)
+        parts = out[1]["content"][0]["content"]
+        total = sum(len(p["text"]) for p in parts)
+        assert total <= budget, (budget, total)
+    # Same for an OpenAI tool message whose content is a part list.
+    openai_msgs = [{"role": "user", "content": "query"},
+                   {"role": "tool", "tool_call_id": "a", "content": [
+                       {"type": "text", "text": big}, {"type": "text", "text": "y" * 5000}]}]
+    out = trim_messages(openai_msgs, "openai", 100)
+    assert sum(len(p["text"]) for p in out[1]["content"]) <= 100

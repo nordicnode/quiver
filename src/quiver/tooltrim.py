@@ -29,6 +29,7 @@ from quiver.text import tokenize
 
 MARKER = "quiver: tool result trimmed"
 _MARKER_ALLOWANCE = 140  # characters kept aside for omission markers while selecting segments
+MAX_JSON_DEPTH = 24  # deeper values are replaced by a marker rather than recursed into
 
 
 # ---------------------------------------------------------------- scoring
@@ -131,6 +132,9 @@ def _trim_segments(text: str, segments: list[str], query_tokens: set[str], budge
     n = len(segments)
     scores = _scores(segments, query_tokens)
     lens = [len(s) for s in segments]
+    prefix = [0] * (n + 1)
+    for k, length in enumerate(lens):
+        prefix[k + 1] = prefix[k] + length
     content_est = max(40, budget - _MARKER_ALLOWANCE)
 
     selected: set[int] = set()
@@ -161,11 +165,12 @@ def _trim_segments(text: str, segments: list[str], query_tokens: set[str], budge
     anchors = set(head_sel) | set(tail_sel)
 
     middle = [i for i in range(n) if i not in selected]
+    middle_set = set(middle)
     cand_scores: dict[int, float] = {i: scores[i] for i in middle if scores[i] > 0}
     if cand_scores:
         for i in list(cand_scores):
             for j in (i - 1, i + 1):
-                if j in middle and j not in cand_scores:
+                if j in middle_set and j not in cand_scores:
                     cand_scores[j] = scores[i] * 0.5
         candidates = sorted(cand_scores, key=lambda i: (-cand_scores[i], i))
     else:
@@ -184,17 +189,17 @@ def _trim_segments(text: str, segments: list[str], query_tokens: set[str], budge
         prev = 0
         for i in sorted(sel):
             if i > prev:
-                omitted_chars = sum(lens[k] for k in range(prev, i))
+                omitted_chars = prefix[i] - prefix[prev]
                 marker = _gap_marker(i - prev, omitted_chars, unit, total, budget)
-                prefix = "" if (not pieces or pieces[-1].endswith("\n")) else "\n"
-                pieces.append(prefix + marker + "\n")
+                lead = "" if (not pieces or pieces[-1].endswith("\n")) else "\n"
+                pieces.append(lead + marker + "\n")
             pieces.append(segments[i])
             prev = i + 1
         if prev < n:
-            omitted_chars = sum(lens[k] for k in range(prev, n))
+            omitted_chars = prefix[n] - prefix[prev]
             marker = _gap_marker(n - prev, omitted_chars, unit, total, budget)
-            prefix = "" if (not pieces or pieces[-1].endswith("\n")) else "\n"
-            pieces.append(prefix + marker + "\n")
+            lead = "" if (not pieces or pieces[-1].endswith("\n")) else "\n"
+            pieces.append(lead + marker + "\n")
         return "".join(pieces)
 
     while True:
@@ -251,14 +256,14 @@ def _list_marker(count: int, omitted_chars: int, total_items: int) -> str:
     return f"[{MARKER}; {count} of {total_items} items omitted ({omitted_chars:,} chars)]"
 
 
-def _trim_list(items: list[Any], query_tokens: set[str], budget: int) -> Any:
+def _trim_list(items: list[Any], query_tokens: set[str], budget: int, depth: int = 0) -> Any:
     if len(_compact(items)) <= budget:
         return items
     n = len(items)
     if n == 0:
         return items
     if n == 1:
-        inner = _trim_node(items[0], query_tokens, max(40, budget - 4))
+        inner = _trim_node(items[0], query_tokens, max(40, budget - 4), depth)
         return [inner]
     raw = [_compact(x) for x in items]
     lens = [len(s) for s in raw]
@@ -280,19 +285,21 @@ def _trim_list(items: list[Any], query_tokens: set[str], budget: int) -> Any:
             selected.add(i)
             used += cost
 
+    prefix = [0] * (n + 1)
+    for k, length in enumerate(lens):
+        prefix[k + 1] = prefix[k] + length
+
     def render(sel: set[int]) -> list[Any]:
         idxs = sorted(sel)
         pieces: list[tuple[str, Any]] = []
         prev = 0
         for i in idxs:
             if i > prev:
-                omitted = sum(lens[k] for k in range(prev, i))
-                pieces.append(("marker", _list_marker(i - prev, omitted, n)))
+                pieces.append(("marker", _list_marker(i - prev, prefix[i] - prefix[prev], n)))
             pieces.append(("item", i))
             prev = i + 1
         if prev < n:
-            omitted = sum(lens[k] for k in range(prev, n))
-            pieces.append(("marker", _list_marker(n - prev, omitted, n)))
+            pieces.append(("marker", _list_marker(n - prev, prefix[n] - prefix[prev], n)))
         marker_cost = sum(len(m) + 3 for kind, m in pieces if kind == "marker")
         content_budget = budget - marker_cost - len(pieces) - 3
         if content_budget < 40:
@@ -304,7 +311,7 @@ def _trim_list(items: list[Any], query_tokens: set[str], budget: int) -> Any:
             if lens[i] <= allow:
                 rendered[i] = items[i]
             else:
-                rendered[i] = _trim_node(items[i], query_tokens, max(40, allow))
+                rendered[i] = _trim_node(items[i], query_tokens, max(40, allow), depth)
         return [rendered[val] if kind == "item" else val for kind, val in pieces]
 
     for _ in range(max(8, n + 4)):
@@ -322,7 +329,7 @@ def _trim_list(items: list[Any], query_tokens: set[str], budget: int) -> Any:
     return [_fit_marker(sum(lens), max(0, budget - 2))]
 
 
-def _trim_dict(obj: dict[str, Any], query_tokens: set[str], budget: int) -> Any:
+def _trim_dict(obj: dict[str, Any], query_tokens: set[str], budget: int, depth: int = 0) -> Any:
     if len(_compact(obj)) <= budget:
         return obj
     entries = list(obj.items())
@@ -360,7 +367,8 @@ def _trim_dict(obj: dict[str, Any], query_tokens: set[str], budget: int) -> Any:
         out: dict[str, Any] = {}
         for i in sorted(kept):
             allow = kept[i]
-            out[entries[i][0]] = vals[i] if val_lens[i] <= allow else _trim_node(vals[i], query_tokens, allow)
+            out[entries[i][0]] = (vals[i] if val_lens[i] <= allow
+                                  else _trim_node(vals[i], query_tokens, allow, depth))
         if dropped:
             omitted_chars = sum(raw_sizes[i] for i in dropped)
             mkey = "_quiver_omitted"
@@ -377,16 +385,19 @@ def _trim_dict(obj: dict[str, Any], query_tokens: set[str], budget: int) -> Any:
     return {mkey: _fit_marker(sum(raw_sizes), max(0, budget - len(mkey) - 5))}
 
 
-def _trim_node(node: Any, query_tokens: set[str], budget: int) -> Any:
+def _trim_node(node: Any, query_tokens: set[str], budget: int, depth: int = 0) -> Any:
     budget = max(40, int(budget))
+    if depth > MAX_JSON_DEPTH:
+        marker = f"[{MARKER}; nested value omitted]"
+        return marker[:budget]
     if len(_compact(node)) <= budget:
         return node
     if isinstance(node, str):
         return _trim_json_string(node, query_tokens, budget)
     if isinstance(node, list):
-        return _trim_list(node, query_tokens, budget)
+        return _trim_list(node, query_tokens, budget, depth + 1)
     if isinstance(node, dict):
-        return _trim_dict(node, query_tokens, budget)
+        return _trim_dict(node, query_tokens, budget, depth + 1)
     return node
 
 
@@ -429,10 +440,13 @@ def trim_tool_result(text: str, query: str, budget_chars: int) -> str:
     if stripped[:1] in "[{":
         try:
             parsed = json.loads(stripped)
-        except ValueError:
+        except (ValueError, RecursionError):
             parsed = None
         if isinstance(parsed, (dict, list)):
-            out = _trim_json_root(parsed, query_tokens, budget_chars, len(text))
+            try:
+                out = _trim_json_root(parsed, query_tokens, budget_chars, len(text))
+            except RecursionError:
+                out = None
             if out is not None and len(out) <= budget_chars:
                 return out
     return _trim_text(text, query_tokens, budget_chars)
@@ -461,7 +475,7 @@ def _trim_text_blocks(parts: list[dict[str, Any]], query: str, budget_chars: int
     for i, allow in zip(text_idx, allowances, strict=True):
         old = parts[i]["text"]
         if len(old) > allow:
-            new = trim_tool_result(old, query, allow)
+            new = trim_tool_result(old, query, allow) if allow > 0 else _fit_marker(len(old), 0)
             if new != old:
                 out[i] = {**parts[i], "text": new}
                 changed = True
