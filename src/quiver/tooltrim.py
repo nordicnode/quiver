@@ -92,11 +92,9 @@ def _fit_marker(total: int, budget: int) -> str:
     return text[: max(0, budget)]
 
 
-def _gap_marker(count: int, omitted_chars: int, unit: str, total: int, budget: int) -> str:
-    if unit == "lines":
-        return (f"[{MARKER}; {count} lines ({omitted_chars:,} chars) omitted; "
-                f"{total:,} chars original, budget {budget:,}]")
-    return (f"[{MARKER}; {omitted_chars:,} chars omitted; "
+def _gap_marker(count: int, omitted_chars: int, unit: str, total: int, budget: int,
+                total_count: int) -> str:
+    return (f"[{MARKER}; {count} of {total_count:,} {unit} ({omitted_chars:,} chars) omitted; "
             f"{total:,} chars original, budget {budget:,}]")
 
 
@@ -190,14 +188,14 @@ def _trim_segments(text: str, segments: list[str], query_tokens: set[str], budge
         for i in sorted(sel):
             if i > prev:
                 omitted_chars = prefix[i] - prefix[prev]
-                marker = _gap_marker(i - prev, omitted_chars, unit, total, budget)
+                marker = _gap_marker(i - prev, omitted_chars, unit, total, budget, n)
                 lead = "" if (not pieces or pieces[-1].endswith("\n")) else "\n"
                 pieces.append(lead + marker + "\n")
             pieces.append(segments[i])
             prev = i + 1
         if prev < n:
             omitted_chars = prefix[n] - prefix[prev]
-            marker = _gap_marker(n - prev, omitted_chars, unit, total, budget)
+            marker = _gap_marker(n - prev, omitted_chars, unit, total, budget, n)
             lead = "" if (not pieces or pieces[-1].endswith("\n")) else "\n"
             pieces.append(lead + marker + "\n")
         return "".join(pieces)
@@ -229,7 +227,7 @@ def _trim_text(text: str, query_tokens: set[str], budget: int) -> str:
             return _trim_segments(text, lines, query_tokens, budget, "lines")
     size = max(80, min(240, budget // 6))
     chunks = _chunk_text(text, size)
-    return _trim_segments(text, chunks, query_tokens, budget, "chars")
+    return _trim_segments(text, chunks, query_tokens, budget, "chunks")
 
 
 # ---------------------------------------------------------------- JSON trimming
@@ -303,7 +301,7 @@ def _trim_list(items: list[Any], query_tokens: set[str], budget: int, depth: int
         marker_cost = sum(len(m) + 3 for kind, m in pieces if kind == "marker")
         content_budget = budget - marker_cost - len(pieces) - 3
         if content_budget < 40:
-            return [_fit_marker(sum(lens), max(0, budget - 2))]
+            return [_list_marker(n, prefix[n], n)[: max(1, budget - 2)]]
         weights = [(0.75 if i in anchors else 1.0 + min(scores[i], 4.0) * 0.25) for i in idxs]
         allowances = _allot_weighted([lens[i] for i in idxs], weights, content_budget)
         rendered: dict[int, Any] = {}
@@ -326,7 +324,7 @@ def _trim_list(items: list[Any], query_tokens: set[str], budget: int, depth: int
             selected.remove(max(selected))
             continue
         break
-    return [_fit_marker(sum(lens), max(0, budget - 2))]
+    return [_list_marker(n, prefix[n], n)[: max(1, budget - 2)]]
 
 
 def _trim_dict(obj: dict[str, Any], query_tokens: set[str], budget: int, depth: int = 0) -> Any:

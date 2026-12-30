@@ -17,6 +17,7 @@ class Payload:
     query: str
     text: str
     needle: str  # what must survive trimming
+    answer: str  # the fact a reader of the result needs to answer ``query``
 
 
 def json_api_payload() -> str:
@@ -160,13 +161,14 @@ def table_payload() -> str:
 def all_payloads() -> list[Payload]:
     return [
         Payload("json_api", "why did the payment gateway timeout happen for Acme Corp order ORD-0073",
-                json_api_payload(), "ORD-0073"),
+                json_api_payload(), "ORD-0073", "payment gateway timeout after 30s contacting acquirer"),
         Payload("log_dump", "find errors about database connection refused in checkout",
-                log_dump_payload(), "database connection refused"),
+                log_dump_payload(), "database connection refused", "db-checkout-2 port=5432"),
         Payload("html", "what is the international shipping and returns policy",
-                html_payload(), "International shipping and returns policy"),
+                html_payload(), "International shipping and returns policy", "ship to 34 countries"),
         Payload("table", "why was the checkout request slow for alice@example.com in eu-west-1",
-                table_payload(), "alice@example.com,eu-west-1,/v1/checkout"),
+                table_payload(), "alice@example.com,eu-west-1,/v1/checkout",
+                "alice@example.com,eu-west-1,/v1/checkout,error,2841,upstream_timeout"),
     ]
 
 

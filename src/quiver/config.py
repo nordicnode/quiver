@@ -220,7 +220,8 @@ class ProxyConfig:
     openai_upstream: str | None = None  # OpenAI-format base URL, served at /v1/chat/completions
     mode: str | None = None  # auto | native | pinned | inline
     # Trim oversized tool results in the conversation before forwarding a request upstream.
-    trim_tool_results: bool = True
+    # Off by default until answer-accuracy measurement passes (evals/PREREG-tool-trim.md).
+    trim_tool_results: bool = False
     tool_result_budget_chars: int = 8000
 
 
@@ -310,8 +311,8 @@ def load_config(path: str | Path | None) -> Config:
         raise ConfigError(f"unknown proxy setting(s): {', '.join(sorted(unknown))}")
     proxy = ProxyConfig(upstream=px.get("upstream") or None, openai_upstream=px.get("openai_upstream") or None,
                         mode=px.get("mode") or None,
-                        trim_tool_results=_bool(px, "trim_tool_results", "proxy", True),
+                        trim_tool_results=_bool(px, "trim_tool_results", "proxy", False),
                         tool_result_budget_chars=_num(px, "tool_result_budget_chars", "proxy", 8000, int))
-    if proxy.trim_tool_results and proxy.tool_result_budget_chars <= 0:
+    if proxy.tool_result_budget_chars <= 0:
         raise ConfigError("proxy.tool_result_budget_chars must be a positive whole number")
     return Config(servers=servers, settings=settings, proxy=proxy)

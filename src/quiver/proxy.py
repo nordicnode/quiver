@@ -501,7 +501,7 @@ class LoadoutProxy:
         resilience: ResilienceConfig | None = None,
         http=None,
         capabilities: CapabilityCache | None = None,
-        trim_tool_results: bool = True,
+        trim_tool_results: bool = False,
         tool_result_budget_chars: int = 8000,
     ) -> None:
         # No default provider: an upstream is given here or in the environment, or that wire

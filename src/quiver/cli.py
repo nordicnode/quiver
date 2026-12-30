@@ -361,7 +361,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--no-cache-breakpoints", action="store_true", help="native mode: don't add cache_control marks")
     p.add_argument("--trim-tool-results", action=argparse.BooleanOptionalAction, default=None,
                    help="trim oversized tool results in the conversation before forwarding upstream "
-                        "(default: on; --no-trim-tool-results turns it off)")
+                        "(default: off; --trim-tool-results turns it on)")
     p.add_argument("--tool-result-budget-chars", type=int, default=None, metavar="N",
                    help="character budget for each tool result in the conversation history (default: 8000)")
     p.add_argument("--host", default="127.0.0.1")

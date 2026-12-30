@@ -60,7 +60,7 @@ async def test_anthropic_tool_result_is_trimmed_before_forwarding():
         seen.append(body)
         return {"content": [{"type": "text", "text": "done"}], "stop_reason": "end_turn"}
 
-    proxy = LoadoutProxy(transport=upstream, tool_result_budget_chars=1500)
+    proxy = LoadoutProxy(transport=upstream, tool_result_budget_chars=1500, trim_tool_results=True)
     history = [
         {"role": "user", "content": "find errors about database connection refused in checkout"},
         {"role": "assistant", "content": [{"type": "tool_use", "id": "c1", "name": "logs__tail", "input": {}}]},
@@ -95,7 +95,7 @@ async def test_openai_tool_message_is_trimmed_before_forwarding():
         seen.append(body)
         return {"choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}]}
 
-    proxy = LoadoutProxy(transport=upstream, tool_result_budget_chars=1500)
+    proxy = LoadoutProxy(transport=upstream, tool_result_budget_chars=1500, trim_tool_results=True)
     history = [
         {"role": "system", "content": "You are an agent."},
         {"role": "user", "content": "find errors about database connection refused in checkout"},
@@ -132,7 +132,7 @@ def _pinned_anthropic_proxy(seen, **kw):
         return {"content": [{"type": "text", "text": "Done."}], "stop_reason": "end_turn"}
 
     return LoadoutProxy(upstream="https://reseller.example.com", transport=upstream, mode="pinned",
-                        tool_result_budget_chars=2000, **kw)
+                        tool_result_budget_chars=2000, trim_tool_results=True, **kw)
 
 
 async def test_pinned_replay_is_byte_identical_with_trimmed_history():
@@ -174,7 +174,7 @@ async def test_pinned_prefix_chain_extends_after_a_trimmed_result():
                     "name": "docker__restart_container", "arguments": json.dumps({"container": "web"})}}]}}]}
         return {"choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}]}
 
-    proxy = LoadoutProxy(transport=upstream, tool_result_budget_chars=1500)
+    proxy = LoadoutProxy(transport=upstream, tool_result_budget_chars=1500, trim_tool_results=True)
     seen = []
     inner = proxy.transport
 
@@ -209,7 +209,7 @@ async def test_streaming_path_also_forwards_trimmed_history():
         seen.append(body)
         return {"choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}]}
 
-    proxy = LoadoutProxy(transport=upstream, tool_result_budget_chars=1500)
+    proxy = LoadoutProxy(transport=upstream, tool_result_budget_chars=1500, trim_tool_results=True)
     msgs = [
         {"role": "user", "content": "find errors about database connection refused in checkout"},
         {"role": "tool", "tool_call_id": "c1", "content": big},
@@ -232,12 +232,14 @@ def test_trimmed_log_keeps_head_tail_relevant_line_and_says_what_was_omitted():
     assert out.startswith(text.splitlines()[0])
     assert out.rstrip().endswith(text.splitlines()[-1])
     assert "database connection refused" in out
-    markers = re.findall(r"\[quiver: tool result trimmed; (\d+) lines \(([\d,]+) chars\) omitted; "
+    markers = re.findall(r"\[quiver: tool result trimmed; (\d+) of ([\d,]+) lines \(([\d,]+) chars\) omitted; "
                          r"([\d,]+) chars original, budget ([\d,]+)\]", out)
     assert markers
     orig_lines = text.splitlines()
     kept = sum(1 for line in orig_lines if line in out)
     assert sum(int(n) for n, *_ in markers) == len(orig_lines) - kept
+    # Every gap marker names the total, so the model can still answer \"how many lines\".
+    assert {int(m[1].replace(",", "")) for m in markers} == {len(orig_lines)}
 
 
 def test_trimmed_json_stays_valid_and_marks_omitted_items():
@@ -306,7 +308,8 @@ async def test_proxy_trim_can_be_disabled_and_below_budget_is_a_noop():
     await off.chat_completions({"tools": _small_openai_tools(), "messages": msgs})
     assert seen[-1]["messages"][1]["content"] == big
     assert off.stats["tool_results_trimmed"] == 0
-    large_budget = LoadoutProxy(transport=upstream, tool_result_budget_chars=10_000_000)
+    large_budget = LoadoutProxy(transport=upstream, tool_result_budget_chars=10_000_000,
+                                trim_tool_results=True)
     await large_budget.chat_completions({"tools": _small_openai_tools(), "messages": msgs})
     assert seen[-1]["messages"][1]["content"] == big
     assert large_budget.stats["tool_results_trimmed"] == 0
@@ -373,10 +376,13 @@ def test_unrelated_secret_line_in_omitted_region_is_not_included():
 
 def test_proxy_config_and_cli_options(tmp_path):
     p = tmp_path / "q.yaml"
-    p.write_text("proxy:\n  openai_upstream: https://x.example/v1\n  trim_tool_results: false\n"
+    p.write_text("proxy:\n  openai_upstream: https://x.example/v1\n"
                  "  tool_result_budget_chars: 2000\n")
     cfg = load_config(p)
     assert cfg.proxy.trim_tool_results is False and cfg.proxy.tool_result_budget_chars == 2000
+    p.write_text("proxy:\n  trim_tool_results: true\n  tool_result_budget_chars: 2000\n")
+    cfg = load_config(p)
+    assert cfg.proxy.trim_tool_results is True
     p.write_text("proxy:\n  tool_result_budget_chars: 0\n")
     with pytest.raises(ConfigError, match="tool_result_budget_chars"):
         load_config(p)
@@ -468,3 +474,88 @@ def test_multi_part_tool_result_shares_the_budget_without_leaking_zero_parts():
                        {"type": "text", "text": big}, {"type": "text", "text": "y" * 5000}]}]
     out = trim_messages(openai_msgs, "openai", 100)
     assert sum(len(p["text"]) for p in out[1]["content"]) <= 100
+
+
+# ---------------------------------------------------------------- opt-in default and totals
+
+
+async def test_trimming_is_off_by_default():
+    big = _log_text()
+    seen = []
+
+    async def upstream(body, headers):
+        seen.append(body)
+        return {"choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}]}
+
+    proxy = LoadoutProxy(transport=upstream, tool_result_budget_chars=1500)
+    assert proxy.trim_tool_results is False
+    msgs = [{"role": "user", "content": "database connection refused"},
+            {"role": "tool", "tool_call_id": "c1", "content": big}]
+    await proxy.chat_completions({"tools": _small_openai_tools(), "messages": msgs})
+    assert seen[-1]["messages"][1]["content"] == big
+    assert proxy.stats["tool_results_trimmed"] == 0
+    from quiver.config import Config
+
+    assert Config().proxy.trim_tool_results is False
+
+
+def test_chunk_and_list_markers_state_totals():
+    # A single huge line is split into chunks: the marker says "K of N chunks".
+    html = "".join(f"<div>product {i} description text</div>" for i in range(400))
+    out = trim_tool_result(html, "product 250 description", 600)
+    assert len(out) <= 600
+    chunks = re.findall(r"(\d+) of ([\d,]+) chunks \(([\d,]+) chars\) omitted", out)
+    assert chunks and "product 250 description" in out
+    assert len({c[1] for c in chunks}) == 1
+    # A JSON list: the marker says "K of N items omitted".
+    items = [f"line item number {i}" for i in range(160)]
+    out = trim_tool_result(json.dumps(items), "item 77", 400)
+    assert re.search(r"\d+ of 160 items omitted", out), out
+
+
+# ---------------------------------------------------------------- answer accuracy on fixtures
+
+
+async def test_realistic_payloads_answer_survives_trimming():
+    """Task-level check on the realistic fixtures: for each question, a stub model answers from
+    the tool result it is sent. The untrimmed and the trimmed (default 8000-char budget)
+    requests both yield the right answer; the trimmed request is far smaller; a follow-up
+    turn after the answer still succeeds."""
+    for payload in all_payloads():
+        outcomes = {}
+        for trim in (False, True):
+            seen = []
+
+            async def upstream(body, headers, payload=payload, seen=seen):
+                seen.append(body)
+                text = ""
+                for m in reversed(body["messages"]):
+                    if m.get("role") == "tool":
+                        c = m.get("content")
+                        text = c if isinstance(c, str) else "".join(
+                            p.get("text", "") for p in (c or []) if isinstance(p, dict))
+                        break
+                answer = payload.answer if payload.answer in text else "NOT FOUND"
+                return {"choices": [{"index": 0, "finish_reason": "stop",
+                                     "message": {"role": "assistant", "content": answer}}]}
+
+            proxy = LoadoutProxy(transport=upstream, trim_tool_results=trim)
+            msgs = [
+                {"role": "user", "content": payload.query},
+                {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function",
+                 "function": {"name": "fetch_data", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "c1", "content": payload.text},
+            ]
+            out = await proxy.chat_completions({"tools": _small_openai_tools(), "messages": msgs})
+            answer = out["choices"][0]["message"]["content"]
+            sent = seen[0]["messages"][2]["content"]
+            # A follow-up turn with the answer appended still succeeds and keeps the answer.
+            follow = msgs + [{"role": "assistant", "content": answer}, {"role": "user", "content": "summarize"}]
+            out2 = await proxy.chat_completions({"tools": _small_openai_tools(), "messages": follow})
+            assert out2["choices"][0]["message"]["content"] == payload.answer
+            outcomes[trim] = (answer, len(sent))
+            if not trim:
+                assert sent == payload.text
+        assert outcomes[False][0] == payload.answer, payload.name
+        assert outcomes[True][0] == payload.answer, payload.name
+        assert outcomes[True][1] <= 8000 < outcomes[False][1], payload.name
