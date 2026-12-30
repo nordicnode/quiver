@@ -19,10 +19,14 @@ Living report, updated as work lands. Newest first.
   provider's own error type when the upstream sent one.
 - `UpstreamError` gains `fault` and `attempts`; retries, router fallbacks and cap-field probes
   accumulate attempts; `str(UpstreamError)` shows the sanitised upstream URL only.
-- Tests: `tests/test_faults.py` (16: each fault class in both wire formats via the ASGI app,
-  mid-stream stream-interrupted/upstream-error/quiver-internal events in both formats,
-  redaction of credentials/query strings, timeout mapping, provider type mapping). 316 tests
-  pass, ruff clean. No retrieval change; no blind run.
+- Provider stream error events keep their class: `rate_limit_error` / `rate_limit_exceeded` /
+  `slow_down` become `rate_limit` (fault `upstream_rate_limit`, HTTP 429, retryable), server
+  errors stay retryable `upstream_error`, and only other stream errors are request faults.
+- Tests: `tests/test_faults.py` (17: each fault class in both wire formats via the ASGI app,
+  mid-stream stream-interrupted/upstream-error/quiver-internal events in both formats, stream
+  rate-limit events before and after output, redaction of credentials/query strings, timeout
+  mapping, provider type mapping). 317 tests pass, ruff clean. No retrieval change; no blind
+  run.
 
 ## 2026-12-29: learned fusion weights (HANDOFF item 1, opt-in)
 

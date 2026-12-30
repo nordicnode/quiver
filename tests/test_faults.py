@@ -377,6 +377,45 @@ async def test_mid_stream_upstream_error_event_keeps_provider_type_and_gets_faul
     assert out["quiver"]["fault"] == "upstream_error"
 
 
+async def test_stream_rate_limit_event_is_a_retryable_rate_limit_fault_before_and_after_output():
+    # Before any output: the HTTP response is 429 with the fault type, not a 400 request fault.
+    a_rl = _a_sse({"type": "error", "error": {"type": "rate_limit_error", "message": "slow down"}})
+    o_rl = [f"data: {json.dumps({'error': {'type': 'rate_limit_error', 'message': 'slow down'}})}\n\n".encode()]
+    for path, shape, body_in, chunks in (
+            (ANTHROPIC, "anthropic", {"stream": True, "messages": [{"role": "user", "content": "x"}]}, a_rl),
+            (OPENAI, "openai", {"stream": True, "messages": [{"role": "user", "content": "x"}]}, o_rl)):
+        http = Http((200, {"content-type": "text/event-stream"}, chunks))
+        app = build_app(_stream_proxy(http, resilience=fast(max_attempts=1)))
+        status, _, raw = await asgi(app, path, body=json.dumps(body_in).encode())
+        out = json.loads(raw)
+        assert status == 429
+        assert_valid(shape, out)
+        assert out["error"]["type"] == "rate_limit_error"
+        assert out["quiver"]["fault"] == "upstream_rate_limit" and out["quiver"]["retryable"]
+
+    # After output: the error event keeps the provider's type and reports the retryable fault.
+    tools_a = [{"name": "read_file", "description": "Read", "input_schema": {"type": "object"}}]
+    http = Http((200, {"content-type": "text/event-stream"}, _a_start() + _a_partial() + a_rl))
+    statuses = await collect(_stream_proxy(http, resilience=fast(max_attempts=1)).stream_messages(
+        {"stream": True, "tools": tools_a, "messages": [{"role": "user", "content": "x"}]}))
+    out = events_of(statuses)[-1][1]
+    assert_valid("anthropic", out)
+    assert out["error"]["type"] == "rate_limit_error"
+    assert out["quiver"]["fault"] == "upstream_rate_limit" and out["quiver"]["retryable"]
+
+    tools_o = [{"type": "function", "function": {"name": "read_file", "description": "Read",
+                                                  "parameters": {"type": "object"}}}]
+    http = Http((200, {"content-type": "text/event-stream"}, _o_partial() + o_rl))
+    statuses = await collect(_stream_proxy(http, resilience=fast(max_attempts=1)).stream_chat_completions(
+        {"stream": True, "tools": tools_o, "messages": [{"role": "user", "content": "x"}]}))
+    ev = events_of(statuses)
+    out = ev[-2][1]
+    assert ev[-1][1] == "[DONE]"
+    assert_valid("openai", out)
+    assert out["error"]["type"] == "rate_limit_error"
+    assert out["quiver"]["fault"] == "upstream_rate_limit" and out["quiver"]["retryable"]
+
+
 # ---------------------------------------------------------------- helpers
 
 

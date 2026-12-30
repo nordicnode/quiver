@@ -240,7 +240,7 @@ shape valid (Anthropic `{"type": "error", "error": {"type", "message"}}`, OpenAI
 | `route` | unknown path or method on the proxy itself | no |
 | `guard` | the request guard refused it (cross-site, bad host or content type) | no |
 | `upstream_timeout` | connect, first byte, idle gap or total timeout | yes |
-| `upstream_rate_limit` | the upstream answered 429 (rate or concurrency limit) | yes |
+| `upstream_rate_limit` | the upstream answered 429 (rate or concurrency limit) or sent a rate-limit error event | yes |
 | `upstream_error` | the upstream answered 5xx/408, sent an error event, or the connection failed before any output | yes |
 | `circuit_open` | every eligible upstream is skipped by its circuit breaker | yes |
 | `stream_interrupted` | the upstream connection failed after some output was already relayed | yes |

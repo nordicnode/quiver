@@ -51,6 +51,8 @@ UNHEALTHY = ("server", "timeout", "network")  # what counts against the circuit 
 FAILOVER = (*RETRYABLE, "circuit_open")
 # Error types a provider sends inside a stream for a fault on its side (Anthropic and OpenAI docs).
 SERVER_STREAM_ERRORS = ("overloaded_error", "api_error", "server_error", "internal_server_error", "timeout_error")
+# Stream error events that mean a rate or concurrency limit, not a fault in the request.
+STREAM_RATE_LIMIT_ERRORS = ("rate_limit_error", "rate_limit_exceeded", "rate_limit", "slow_down")
 
 
 class UpstreamError(Exception):
@@ -536,7 +538,12 @@ class Upstream:
                             try:
                                 text = acc.feed(event, data)
                             except StreamError as e:
-                                kind = "server" if e.kind in SERVER_STREAM_ERRORS else "client"
+                                if e.kind in STREAM_RATE_LIMIT_ERRORS:
+                                    kind = "rate_limit"
+                                elif e.kind in SERVER_STREAM_ERRORS:
+                                    kind = "server"
+                                else:
+                                    kind = "client"
                                 body = {"error": {"type": e.kind, "message": e.message}}
                                 raise UpstreamError(kind, f"{e.kind}: {e.message}", body=body) from e
                             if sink is not None:
