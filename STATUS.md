@@ -2,6 +2,21 @@
 
 Living report, updated as work lands. Newest first.
 
+## 2026-12-30: Size-aware default decision rule (design only, no default changed)
+
+- Added `docs/DECISION-RULE.md`: a paired bootstrap per outside set (paired per-request
+  complete@k differences, B = 10,000 resamples within each set, 95% percentile interval,
+  fixed seed) plus the pooled summed complete@5 + complete@10 whose interval lower bound
+  must exceed 0; a set blocks only when its interval's Bonferroni-adjusted upper bound is
+  below -1.0 pp. Demo guard unchanged.
+- Implemented in `scripts/experiments/size_aware.py`, wired into
+  `scripts/experiments/rule_check.py`; tests in `tests/test_size_aware_rule.py`, synthetic
+  demo in `scripts/experiments/size_aware_demo.py`. `numpy>=1.26` added to the `dev` extra.
+- AGENTS.md and docs/HANDOFF.md §5 updated. The rule applies to future decisions only;
+  the already-seen fusion / split / named_cap results are not re-decided under it.
+- Runtime: 0.67 s per condition vs baseline on the 24 fresh outside sets (3,221 requests,
+  k = 5/10, 10,000 resamples, one CPU core).
+
 ## 2026-12-30: GPU retriever training + embedder comparison (HANDOFF item 7)
 
 **Done**

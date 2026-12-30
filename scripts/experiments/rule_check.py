@@ -1,13 +1,14 @@
-"""Apply the default decision rule (evals/PREREG-decision-rule.md) to rule_eval.py outputs.
+"""Apply the size-aware default decision rule (docs/DECISION-RULE.md) to rule_eval.py outputs.
 
     python scripts/experiments/rule_check.py evals/decision-rule
 
 Requires all four artifacts (outside-keyword.json, outside-hybrid.json, demo-keyword.json,
-demo-hybrid.json) with every pre-registered set, condition and mode present; an incomplete
-or mismatched file fails loudly and produces no verdict. Then prints, per condition against
-baseline: the outside sum, every set's drop at @5/@10, the hybrid subset, and the pooled demo
-blind guard (blind1-5) with its task classes. Individual flip verdicts also require the
-joint all-three condition to pass the outside test (pre-registration §1).
+demo-hybrid.json) with every pre-registered set, condition and mode present, plus the
+per-request complete@k results of each outside cell; an incomplete or mismatched file fails
+loudly and produces no verdict. Then prints, per condition against baseline: the outside
+sum, the pooled bootstrap interval, every set's paired bootstrap interval at @5/@10 with its
+family-wise blocking bound, and the pooled demo blind guard (blind1-5) with its task classes.
+Individual flip verdicts also require the joint all-three condition to pass the outside test.
 """
 
 from __future__ import annotations
@@ -15,6 +16,9 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+
+sys.path[:0] = [str(Path(__file__).resolve().parent)]
+from size_aware import RuleInputError, evaluate
 
 CONDS = ("fusion", "split", "named_cap", "all3")
 CLEAN = ("craft-math-algebra", "craft-tabmwp", "craft-vqa", "gorilla-huggingface", "gorilla-pytorch",
@@ -58,41 +62,34 @@ def load_checked(path: Path, expected_sets: tuple[str, ...], mode: str, label: s
 
 
 def outside_check(data: dict, cond: str, dense_label: str) -> dict:
-    base_sum = cond_sum = 0.0
-    drops = []
     sets = sorted(k for k in data if not k.startswith("_"))
-    for s in sets:
-        b, c = data[s]["baseline"], data[s][cond]
-        base_sum += b["c5"] + b["c10"]
-        cond_sum += c["c5"] + c["c10"]
-        for k in ("c5", "c10"):
-            d = round(c[k] - b[k], 2)
-            if d < -1.0:
-                drops.append((s, k, b[k], c[k], d))
-    print(f"\n== outside ({dense_label}): {len(sets)} sets ==")
+    try:
+        r = evaluate(data, cond)
+    except RuleInputError as e:
+        raise Incomplete(f"{dense_label}: {e}") from None
+    base_sum = sum(data[s]["baseline"]["c5"] + data[s]["baseline"]["c10"] for s in sets)
+    cond_sum = sum(data[s][cond]["c5"] + data[s][cond]["c10"] for s in sets)
+    print(f"\n== outside ({dense_label}, size-aware rule): {len(sets)} sets ==")
     print(f"  sum of complete@5 + complete@10: main {base_sum:.2f} -> {cond} {cond_sum:.2f} "
           f"({cond_sum - base_sum:+.2f})")
-    print(f"  (a) sum improves: {cond_sum > base_sum}")
-    if drops:
-        print(f"  (b) FAIL: {len(drops)} set/k drops more than 1.0:")
-        for s, k, b, c, d in drops:
-            print(f"      {s:30} {k}: {b:.2f} -> {c:.2f} ({d:+.2f})")
-    else:
-        print("  (b) no single set drops more than 1.0: True")
+    print(f"  (a) pooled: diff {r['pooled_diff']:+.2f} pp, 95% boot "
+          f"[{r['pooled_lo']:+.2f}, {r['pooled_hi']:+.2f}], lower bound > 0: {r['pooled_pass']}")
+    print(f"  (b) per-set blocking (family-wise upper bound of the paired diff below -1.0 pp): "
+          f"{len(r['blocked_sets'])} block")
+    for v in r["sets"]:
+        b, c = data[v.name]["baseline"], data[v.name][cond]
+        for k in ("5", "10"):
+            tag = "  BLOCK" if v.hi_block[k] < -1.0 else ""
+            print(f"    {v.name:30} n={v.n:4} @{k:2} {b[f'c{k}']:5.1f} -> {c[f'c{k}']:5.1f} "
+                  f"({v.diff[k]:+5.1f})  95% [{v.lo95[k]:+5.1f}, {v.hi95[k]:+5.1f}]  "
+                  f"upper {v.hi_block[k]:+5.1f}{tag}")
     clean_base = sum(data[s]["baseline"]["c5"] + data[s]["baseline"]["c10"] for s in sets
                      if s[6:] in CLEAN or s == "fresh-toolbench@400")
     clean_cond = sum(data[s][cond]["c5"] + data[s][cond]["c10"] for s in sets
                      if s[6:] in CLEAN or s == "fresh-toolbench@400")
     print(f"  clean subset (10 never-fitted sets + ToolBench 400-1099): {clean_base:.2f} -> "
           f"{clean_cond:.2f} ({clean_cond - clean_base:+.2f})")
-    return {"pass": cond_sum > base_sum and not drops, "sum_base": base_sum, "sum_cond": cond_sum}
-
-
-def outside_rows(data: dict, cond: str) -> None:
-    for s in sorted(k for k in data if not k.startswith("_")):
-        b, c = data[s]["baseline"], data[s][cond]
-        print(f"    {s:30} n={b['n']:4}  @5 {b['c5']:5.1f} -> {c['c5']:5.1f} ({c['c5'] - b['c5']:+5.1f})   "
-              f"@10 {b['c10']:5.1f} -> {c['c10']:5.1f} ({c['c10'] - b['c10']:+5.1f})")
+    return {"pass": r["pass"], "sum_base": base_sum, "sum_cond": cond_sum}
 
 
 def demo_guard(data: dict, cond: str, tasks: dict[str, list[tuple[str, list[str]]]]) -> dict:
@@ -169,7 +166,6 @@ def main() -> None:
     for cond in CONDS:
         print(f"\n########## {cond} vs baseline (main) ##########")
         r = outside_check(kw, cond, "keyword")
-        outside_rows(kw, cond)
         r_h = outside_check(hy, cond, "hybrid")
         g = demo_guard(dkw, cond, tasks)
         gh = demo_guard(dhy, cond, tasks)
