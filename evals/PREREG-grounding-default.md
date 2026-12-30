@@ -69,3 +69,43 @@ Keyword only (`--dense none`), `scripts/experiments/realfix_eval.py`.
 
 Raw numbers go to `evals/real-fixes/grounding-default-learned.json` for the learned run and
 `evals/real-fixes/grounding-default-regex.json` for the unchanged-default check.
+
+## Results and decision (2026-12-30)
+
+Run once, keyword-only, after freezing the variant. Default (regex) demo numbers were
+re-checked with the new schema metadata and are identical to `evals/real-fixes/main.json`
+(demo blind 68/84/92, 60/80/87, 80/93/97, 80/90/95; dev heldout 70/90/100, tuned 68/84/96).
+
+ToolRet blind, complete@5 / complete@10:
+
+| Set | main | learned | Δ |
+|---|---|---|---|
+| ToolBench 0–199 | 35.0 / 48.0 | 37.0 / 47.5 | +2.0 / −0.5 |
+| ToolBench 200–399 | 28.0 / 39.5 | 29.0 / 39.0 | +1.0 / −0.5 |
+| ToolLens | 9.0 / 15.0 | 10.5 / 16.0 | +1.5 / +1.0 |
+| ReverseChain | 5.5 / 6.0 | 5.5 / 7.0 | 0 / +1.0 |
+| T-Eval step (50) | 38.0 / 64.0 | 36.0 / 64.0 | −2.0 / 0 |
+| AutoTools music | 0.0 / 12.5 | 0.0 / 12.5 | 0 / 0 |
+| API-Bank | 38.6 / 43.6 | 38.6 / 43.6 | 0 / 0 |
+| AppBench | 50.0 / 65.6 | 50.0 / 65.6 | 0 / 0 |
+| **Sum (c5 + c10)** | **204.11 / 294.19** | **206.61 / 295.19** | **+2.50 / +1.00 (+3.50)** |
+
+Demo blind, complete@3 / @5 / @8 (tasks):
+
+| Set | main | learned | Δ (tasks at 5 / 8) |
+|---|---|---|---|
+| blind | 68 / 84 / 92 | 76 / 88 / 92 | +1 / 0 |
+| blind2 | 60 / 80 / 87 | 63 / 87 / 93 | +2 / +2 |
+| blind3 | 80 / 93 / 97 | 63 / 87 / 93 | −2 / −1 |
+| blind4 | 80 / 90 / 95 | 75 / 85 / 90 | −1 / −1 |
+
+Rule check:
+- (a) summed ToolRet blind complete@5 + complete@10: 498.30 → 501.80, **passes**.
+- (b) no single ToolRet blind set drops more than 1.0 point at @5 or @10: **fails**
+  (T-Eval step −2.0 at @5, one request of 50).
+- (c) no demo blind set drops more than one task at k=5 or k=8: **fails** (blind3 −2 tasks
+  at k=5).
+
+**Decision: learned grounding stays opt-in (`QUIVER_GROUNDING=learned`); the regex default
+and the patterns in `signals.py` stay.** The demo schema metadata and the named-value
+grounder correction are kept for the opt-in learned path.
