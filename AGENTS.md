@@ -30,6 +30,14 @@ Start with `docs/HANDOFF.md` (current state and the ordered to-do list), then
     or any single task class collapses (for example the 1-tool bucket). Unchanged.
   - Write the tolerances down before any run and never adjust them after seeing results.
 - Report every number honestly, including losses. Never overclaim in the README.
+- Defaults must run well on an ordinary CPU-only laptop. Budget for anything on by default:
+  no GPU required; search model download about 150 MB or less; added RAM about 500 MB or
+  less; query latency p50 about 50 ms or less on a 4-core laptop CPU (measured and reported
+  in the PR).
+- Heavier options (0.6B tool-tuned embedders, GPU paths) may exist only as opt-in extras,
+  clearly labelled with their cost.
+- Every PR that changes retrieval reports cost next to quality: model size, RAM, CPU
+  latency.
 - Quiver works with any model provider. Never add a default provider or a list of provider
   or model names; detect capabilities instead.
 - Never commit API keys or secrets.
