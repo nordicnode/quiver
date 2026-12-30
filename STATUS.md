@@ -2,6 +2,49 @@
 
 Living report, updated as work lands. Newest first.
 
+## 2026-12-29: learned fusion weights (HANDOFF item 1, opt-in)
+
+**Done**
+- `scripts/train_fusion.py` fits an L2-regularised logistic regression (numpy, Newton/IRLS,
+  bias included) on the planner's six evidence features (`rank`, `lexical`, `app`, `task_app`,
+  `literal`, `literal_rank`), for the whole task and every decomposed step, labelling each
+  candidate 1 if it is a needed tool. Training sets: ToolRet dev (`restgpt-tmdb`,
+  `restgpt-spotify`, `taskbench-daily`, `ultratool`, `apigen`, seed 7) plus demo `heldout` and
+  `tuned`, keyword-only: 59,750 candidate rows, 2,549 positives. Writes
+  `src/quiver/data/fusion.json` (λ=100 chosen on dev; weights: bias −5.836, rank 2.161,
+  lexical 1.850, app 0.240, task_app 0.069, literal 0.196, literal_rank 0.294). Deterministic
+  and re-runnable.
+- `QUIVER_FUSION=learned` scores candidates with the fitted weights. The relative `floor`
+  (0.35) is disabled for the learned path: sigmoid probabilities fall off much faster than
+  RRF scores, and with the floor on, dev loadouts were cut short (mean length at k=10 5.3
+  instead of 9.6 on restgpt-spotify). `rrf` stays the default and is unchanged.
+- Fixes both known defects on dev: `"cancel tomorrow's standup."` now ranks
+  `calendar__delete_event` first (4th under rrf; the time-entity bonus no longer beats the
+  much stronger lexical match), and the learned `app` weight (0.240) is far below `rank`
+  (2.161) and `lexical` (1.850) instead of a second full-weight ranking.
+- `scripts/experiments/realfix_eval.py` reports complete/recall split by number of needed tools
+  (ToolRet buckets 1, 2, 3, 4+; demo 1, 2, 3+).
+- Tests: `tests/test_fusion.py` (9: fusion.json loading, sigmoid scoring, end-to-end learned
+  plan, both defect checks, full-depth fill, env flag, default rrf, training feature/label
+  extraction). 300 tests pass, ruff clean. Pre-registration and results:
+  `evals/PREREG-fusion.md`; raw numbers in `evals/real-fixes/fusion-*.json`.
+
+**Numbers vs main (keyword-only)**
+- Dev complete@5/@10: restgpt-tmdb 46.3/57.4 → 46.3/57.4; restgpt-spotify 30.0/57.5 →
+  30.0/57.5; taskbench-daily 82.5/95.0 → 82.5/95.0; ultratool 26.0/46.0 → 25.0/45.0; apigen
+  75.0/81.5 → 75.5/81.5. Demo heldout @3/5/8 70/90/100 → 80/95/100; tuned 68/84/96 →
+  64/92/100.
+- Blind ToolRet complete@5/@10: ToolBench 0–199 35.0/48.0 → 35.0/48.0; ToolBench 200–399
+  28.0/39.5 → 28.0/39.5; ToolLens 9.0/15.0 → 9.5/15.0; ReverseChain 5.5/6.0 → 5.5/6.0;
+  T-Eval step 38.0/64.0 → 38.0/66.0; AutoTools music 0.0/12.5 → 0.0/12.5; API-Bank 38.6/43.6
+  → 39.6/43.6; AppBench 50.0/65.6 → 50.0/65.6. Sum @5+@10 498.3 → 501.8 (+3.5).
+- Blind demo complete@3/5/8: blind 68/84/92 → 72/84/92; blind2 60/80/87 → 67/83/97; blind3
+  80/93/97 → 80/87/93 (−2 tasks at k=5); blind4 80/90/95 → 65/75/85 (−3 tasks at k=5, −2 at
+  k=8).
+
+**Decision:** rule (c) fails (demo blind3 and blind4), so learned fusion ships **opt-in behind
+`QUIVER_FUSION=learned`**; `rrf` stays the default and README benchmark numbers are unchanged.
+
 ## 2026-12-29: request splitting by retrieval evidence (opt-in, `QUIVER_SPLIT`)
 
 **Done**

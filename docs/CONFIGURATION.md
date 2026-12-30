@@ -115,6 +115,7 @@ variables below.
 | `QUIVER_UPSTREAM_KEY` | API key the proxy sends upstream; when unset, the client's own key is passed through |
 | `QUIVER_DENSE_BACKEND` | Forces the dense backend: `fastembed`, `none`, or `auto` (hybrid when the `dense` extra is installed, else keyword). Overrides `settings.dense.backend`; the proxy `--dense` flag wins over both |
 | `QUIVER_DENSE_MODEL` | Default embedding model when none is configured: a fastembed model name, or the folder of a model trained with `scripts/train_retriever.py` (see [TRAINING.md](TRAINING.md)) |
+| `QUIVER_FUSION` | Planner evidence fusion: `rrf` (default, fixed-weight rank fusion) or `learned` (logistic weights in `src/quiver/data/fusion.json`; see `evals/PREREG-fusion.md`) |
 
 ## Commands
 

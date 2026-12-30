@@ -24,6 +24,14 @@ fix the file, open a PR, tell Slack"). Quiver plans the whole task instead.
   An optional
   cross-encoder reranker exists but is off by default: it gave no gain once example requests
   were on and was about 6x slower on CPU.
+- **Evidence fusion.** Each search combines its candidates from the base ranking, the BM25
+  score relative to the best match, the app the request names, the app the task names, and
+  the values in the request. By default the paths are fused with fixed-weight rank fusion;
+  `QUIVER_FUSION=learned` scores them with a logistic model fitted on dev sets
+  (`scripts/train_fusion.py`, weights in `src/quiver/data/fusion.json`). On the
+  pre-registered blind run the learned weights matched or beat the default on ToolRet (+3.5
+  summed complete@5+@10) but lost on the demo blind sets, so they stay opt-in
+  (`evals/PREREG-fusion.md`).
 - **Example requests per tool.** `quiver expand` has an LLM write ten everyday ways to ask for
   each tool ("cancel tomorrow's standup" for `delete_event`). They are cached by tool
   fingerprint and only regenerated when a tool changes. This was the largest single gain on

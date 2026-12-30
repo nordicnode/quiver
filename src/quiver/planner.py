@@ -543,6 +543,10 @@ class Planner:
 
         # 2. Coverage, then depth: rank 1 of every list, then rank 2 of every list, ...
         #    A list stops contributing once its scores fall below ``floor`` of its own best.
+        #    The relative floor is calibrated for rank-fusion scores; learned fusion outputs
+        #    probabilities that fall off much faster, so it fills the full depth instead.
+        floor = 0.0 if self.fusion == "learned" else self.floor
+
         def fill(depths: range) -> None:
             for depth in depths:
                 progressed = False
@@ -552,7 +556,7 @@ class Planner:
                     if len(results) <= depth:
                         continue
                     k, s = results[depth]
-                    if depth >= 2 and s < self.floor * results[0][1]:
+                    if depth >= 2 and s < floor * results[0][1]:
                         continue
                     if gate is not None and multi and label != "matches the whole task" and k not in gate:
                         continue
