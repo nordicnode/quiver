@@ -2,6 +2,44 @@
 
 Living report, updated as work lands. Newest first.
 
+## 2026-12-30: GPU retriever training + embedder comparison (HANDOFF item 7)
+
+**Done**
+- Python 3.12 venv with CUDA torch (2.14.1+cu126) on the GTX 1660 SUPER; `scripts/train_retriever.py all`
+  (default 24,000-request sample): arctic-embed-s fine-tuned in 998 s (734 steps, batch 32,
+  1 epoch), exported to ONNX, evaluated against arctic-embed-m. Weights stay in `.cache/`
+  (ToolRet-Training states no licence; the base model is Apache-2.0): none are committed.
+- `bench/embedders/common.py`: `doc_text(r)` — the `examples=` keyword was removed from
+  `quiver.retrieval.dense.doc_text` before the bench landed, so `run_gpu.sh` crashed before
+  any set. GPU bench (`EVAL_DEVICE=cuda`, fp16): 6 embedders measured; `nomic-v1.5-Q` fails
+  to load on transformers 5 (`NomicBertModel.get_extended_attention_mask`); `toolbench-14k`
+  for arctic-m and bge-small only (24.5/31.5, 25.5/33.5). Write-up: `bench/embedders/GPU-RESULTS.md`.
+- `evals/PREREG-trained-retriever.md` plus the fresh run of the decision-rule harness
+  (`scripts/experiments/rule_eval.py --conditions baseline --dense <model>`, hybrid) for the
+  trained model vs arctic-m on the 22 fresh hybrid outside sets and pooled blind1–5; raw in
+  `evals/trained-retriever/`.
+
+**Numbers vs main** (complete@5 / complete@10 unless noted)
+- Trained vs arctic-m, fresh outside hybrid sets: sum 2299.71 → 2318.86 (+19.15), but 9 of
+  22 sets drop more than 1 point (toolink −5.5/−11.5, gta −14.3 @5, autotools-weather
+  −9.1/−18.2, taskbench-huggingface −4.3/−4.3, craft-tabmwp −2.3/−1.1, gorilla-pytorch
+  −2.3 @10, craft-math-algebra −2.0/−1.0, toolemu −2.6 @10, toolalpaca −1.1 @5).
+- Pooled blind1–5 (135 tasks, hybrid) complete@5 / @8: 75.56 / 94.07 → 72.59 / 94.07
+  (−2.96 / 0); 3-tool class @5 53 → 41 % (−12 points).
+- `train_retriever.py eval` (already seen, dev/heldout/blind): dev sum +1.7 @5 / +14.5 @10;
+  ToolBench 0–199 43.0/56.0 vs 34.5/45.5; blind complete@8 92.0 vs 96.0 (25 tasks);
+  heldout_dev 95.0 vs 90.0. Overlap: 61 % of the 13,862-tool ToolBench eval corpus is in the
+  24k training sample (0 of the 200 eval requests' gold tools, 0 query matches).
+- GPU dense-only embedders, macro complete@5 / @10: arctic-m 32.3 / 46.9, bge-small 34.4 /
+  49.9, qwen3-0.6b 43.1 / 60.1, opentoolsearch-0.6b 54.8 / 72.5, tool-embed-0.6b 50.2 /
+  65.9, tool-embed-0.6b-toolinst 49.6 / 65.6 (both tool-tuned models were trained on
+  ToolRet-Training, so ToolBench is in-distribution for them). GPU batch-1 query latency
+  p50 / p95: arctic-m 18 / 27 ms, bge-small 10 / 13 ms, the 0.6B models 135–142 / 157–165 ms.
+
+**Decision:** default search model unchanged (`snowflake/snowflake-arctic-embed-m`): the
+outside rule fails (b) and the demo guard fails (d). The trained model stays an opt-in local
+model (`QUIVER_DENSE_MODEL`); a full-data (`--n 0`) run was not started.
+
 ## 2026-12-30: realistic demo schemas + learned grounding re-test (HANDOFF item 9, still opt-in)
 
 **Done**

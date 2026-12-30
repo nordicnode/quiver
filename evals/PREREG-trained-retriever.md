@@ -79,3 +79,73 @@ catalogue, unseen answers and requests"; the 10 clean never-evaluated sets, whic
 tools with the training data, are the check on unseen catalogues.
 
 ## Result (added after the run)
+
+Run 2026-12-30 on the GTX 1660 SUPER box with `rule_eval.py --conditions baseline --dense
+<model>` (hybrid), both models on the same data dir. Raw:
+`evals/trained-retriever/outside-hybrid-{arctic,trained}.json` and
+`demo-hybrid-{arctic,trained}.json`. ToolBench 400–1099 and toolace are outside the hybrid
+subset (the harness skips catalogs over 4,000 tools), so the fresh hybrid outside set is 22
+sets.
+
+### Outside, hybrid, complete@5 / complete@10 (%)
+
+| set | n | arctic-m | trained | Δ @5 / @10 |
+|---|---|---|---|---|
+| autotools-food | 22 | 50.0 / 63.6 | 50.0 / 63.6 | 0 / 0 |
+| autotools-weather | 11 | 9.1 / 90.9 | 0.0 / 72.7 | −9.1 / −18.2 |
+| craft-math-algebra | 200 | 74.0 / 80.5 | 72.0 / 79.5 | −2.0 / −1.0 |
+| craft-tabmwp | 174 | 33.9 / 45.4 | 31.6 / 44.2 | −2.3 / −1.1 |
+| craft-vqa | 200 | 48.0 / 63.5 | 51.5 / 64.5 | +3.5 / +1.0 |
+| gorilla-huggingface | 200 | 25.5 / 37.0 | 25.0 / 39.0 | −0.5 / +2.0 |
+| gorilla-pytorch | 43 | 44.2 / 55.8 | 46.5 / 53.5 | +2.3 / −2.3 |
+| gorilla-tensor | 55 | 50.9 / 63.6 | 50.9 / 70.9 | 0 / +7.3 |
+| gpt4tools | 32 | 65.6 / 87.5 | 75.0 / 87.5 | +9.4 / 0 |
+| gta | 14 | 35.7 / 64.3 | 21.4 / 78.6 | −14.3 / +14.3 |
+| metatool | 200 | 71.5 / 76.5 | 70.5 / 76.5 | −1.0 / 0 |
+| mnms | 33 | 30.3 / 45.5 | 39.4 / 63.6 | +9.1 / +18.2 |
+| rotbench | 200 | 18.5 / 26.0 | 20.5 / 27.5 | +2.0 / +1.5 |
+| t-eval-dialog | 50 | 54.0 / 88.0 | 64.0 / 88.0 | +10.0 / 0 |
+| taskbench-huggingface | 23 | 39.1 / 78.3 | 34.8 / 73.9 | −4.3 / −4.3 |
+| taskbench-multimedia | 40 | 65.0 / 87.5 | 67.5 / 87.5 | +2.5 / 0 |
+| tool-be-honest | 200 | 0.0 / 0.0 | 0.0 / 0.0 | 0 / 0 |
+| toolalpaca | 94 | 69.2 / 79.8 | 68.1 / 79.8 | −1.1 / 0 |
+| toolbench-sam | 197 | 18.8 / 29.9 | 19.3 / 31.0 | +0.5 / +1.0 |
+| toolemu | 38 | 57.9 / 79.0 | 63.2 / 76.3 | +5.3 / −2.6 |
+| tooleyes | 95 | 65.3 / 73.7 | 70.5 / 79.0 | +5.3 / +5.3 |
+| toolink | 200 | 22.5 / 34.5 | 17.0 / 23.0 | −5.5 / −11.5 |
+| **sum complete@5 + complete@10** | | **2299.71** | **2318.86** | **+19.15** |
+
+Sum complete@5 948.94 → 958.70 (+9.76), complete@10 1350.77 → 1360.16 (+9.39). Clean 10-set
+subset (never used for any fit or evaluation before): 1025.00 → 1035.90 (+10.90).
+
+- (a) sum improves: **pass** (+19.15).
+- (b) no single set drops more than 1.0 point: **fail** — 9 of 22 sets do: autotools-weather
+  −9.09 / −18.18 (11 requests), gta −14.28 @5 (14), toolink −5.50 / −11.50,
+  taskbench-huggingface −4.35 / −4.35, craft-tabmwp −2.32 / −1.15, gorilla-pytorch −2.32
+  @10, craft-math-algebra −2.00 / −1.00, toolemu −2.63 @10, toolalpaca −1.06 @5.
+
+### Demo guard, pooled blind1–5 (135 tasks), hybrid
+
+| | complete@5 | complete@8 |
+|---|---|---|
+| arctic-m | 75.56 (102/135) | 94.07 (127/135) |
+| trained | 72.59 (98/135) | 94.07 (127/135) |
+| Δ | −2.96 (4 tasks, within the 3.0-point tolerance) | 0 |
+
+By need class at k=5 (arctic-m → trained): 1 tool 96 % → 96 % (n=55); 2 tools 76 % → 73 %
+(n=51); 3 tools 53 % → 41 % (n=17, **−12 points**); 4+ tools 8 % → 8 % (n=12). At k=8: 100 →
+98, 90 → 94, 94 → 88, 83 → 83. Per-set complete@3 / @5 / @8 arctic-m → trained: blind
+60/84/96 → 60/80/92; blind2 43/83/93 → 50/70/93; blind3 60/80/97 → 67/87/97; blind4
+75/85/95 → 70/80/100; blind5 23/50/90 → 23/50/90. Dev (sanity only): heldout 70/80/90 →
+60/85/95; tuned 52/76/92 → 64/84/92.
+
+- (c) pooled drop more than 3.0 points: pass (−2.96 at @5, 0 at @8).
+- (d) any class drops more than 10.0 points: **fail** — 3-tool tasks at k=5, 53 % → 41 %.
+
+### Decision
+
+**The fine-tuned retriever does not become a default.** The outside sum improves, but (b)
+fails on 9 of 22 sets and guard (d) fails on 3-tool tasks at k=5. The default stays
+`snowflake/snowflake-arctic-embed-m`. The trained model remains a local, opted-in model
+(`QUIVER_DENSE_MODEL=.cache/models/quiver-tool-arctic-s`) and its weights stay out of the
+repository (ToolRet-Training states no licence; the base model is Apache-2.0).
