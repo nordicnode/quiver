@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from quiver.faults import safe_upstream
 from quiver.repetition import RepetitionConfig, RepetitionDetector, trim_loop
 from quiver.streaming import SSEParser, StreamError, accumulator, message_events
 
@@ -50,19 +51,27 @@ UNHEALTHY = ("server", "timeout", "network")  # what counts against the circuit 
 FAILOVER = (*RETRYABLE, "circuit_open")
 # Error types a provider sends inside a stream for a fault on its side (Anthropic and OpenAI docs).
 SERVER_STREAM_ERRORS = ("overloaded_error", "api_error", "server_error", "internal_server_error", "timeout_error")
+# Stream error events that mean a rate or concurrency limit, not a fault in the request.
+STREAM_RATE_LIMIT_ERRORS = ("rate_limit_error", "rate_limit_exceeded", "rate_limit", "slow_down")
 
 
 class UpstreamError(Exception):
     def __init__(self, kind: str, message: str, status: int | None = None, body: Any = None,
-                 retry_after: float | None = None, upstream: str = "") -> None:
-        super().__init__(f"{upstream or 'upstream'}: {kind}: {message}")
+                 retry_after: float | None = None, upstream: str = "", fault: str | None = None,
+                 attempts: int = 0) -> None:
+        super().__init__(f"{safe_upstream(upstream) or 'upstream'}: {kind}: {message}")
         self.kind = kind
         self.message = message
         self.status = status
         self.body = body
         self.retry_after = retry_after
         self.upstream = upstream
+        self.fault = fault  # explicit fault type when the kind alone is not enough
+        self.attempts = attempts  # upstream attempts made for this request
         self.delivered = False  # part of the answer already went to the client
+
+    def __str__(self) -> str:
+        return f"{safe_upstream(self.upstream) or 'upstream'}: {self.kind}: {self.message}"
 
     @property
     def retryable(self) -> bool:
@@ -417,6 +426,7 @@ class Upstream:
                 if e.kind == "circuit_open":  # the breaker refused this attempt
                     raise last or e
                 e.upstream = e.upstream or self.name
+                e.attempts = max(e.attempts, attempt + 1)
                 last = e
                 _bump(self.stats, "upstream_errors")
                 if e.kind == "timeout":
@@ -528,8 +538,14 @@ class Upstream:
                             try:
                                 text = acc.feed(event, data)
                             except StreamError as e:
-                                kind = "server" if e.kind in SERVER_STREAM_ERRORS else "client"
-                                raise UpstreamError(kind, f"{e.kind}: {e.message}") from e
+                                if e.kind in STREAM_RATE_LIMIT_ERRORS:
+                                    kind = "rate_limit"
+                                elif e.kind in SERVER_STREAM_ERRORS:
+                                    kind = "server"
+                                else:
+                                    kind = "client"
+                                body = {"error": {"type": e.kind, "message": e.message}}
+                                raise UpstreamError(kind, f"{e.kind}: {e.message}", body=body) from e
                             if sink is not None:
                                 await sink.event(event, data)
                                 delivered = delivered or sink.delivered
@@ -621,6 +637,7 @@ class UpstreamRouter:
     async def complete(self, body: dict[str, Any], client_headers: dict[str, str],
                        on_delta: Callable[[str], Any] | None = None, sink: Any = None) -> dict[str, Any]:
         last: UpstreamError | None = None
+        attempts = 0
         for i, up in enumerate(self.upstreams):
             if not up.breaker.available():
                 continue
@@ -630,11 +647,15 @@ class UpstreamRouter:
             try:
                 return await up.complete(body, client_headers, on_delta, sink)
             except UpstreamError as e:
+                attempts += e.attempts
                 if not e.failover:
+                    e.attempts = attempts
                     raise
                 last = e
         if last is not None:
+            last.attempts = attempts
             raise last
         wait = min((u.breaker.remaining() for u in self.upstreams), default=0.0)
+        only = self.upstreams[0].name if len(self.upstreams) == 1 else ""
         raise UpstreamError("circuit_open", "every upstream is failing; try again shortly", 503,
-                            retry_after=wait)
+                            retry_after=wait, upstream=only)

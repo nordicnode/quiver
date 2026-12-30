@@ -220,6 +220,41 @@ piece, as before.
   cache, retries, aborts, breaker trips, fallbacks, timeouts, upstream errors and queued
   requests.
 
+## Proxy error delivery and fault types
+
+Every proxy error response and every mid-stream error event keeps the provider's own error
+shape valid (Anthropic `{"type": "error", "error": {"type", "message"}}`, OpenAI
+`{"error": {"type", "message"}}`) and adds a `quiver` object beside it:
+
+```json
+"quiver": {"fault": "upstream_timeout", "retryable": true,
+           "upstream": "https://api.example.com/v1", "attempts": 3}
+```
+
+`fault` is one of a fixed set (`quiver.faults.FAULTS`):
+
+| fault | when | retryable |
+|---|---|---|
+| `request` | the request itself was bad: malformed body, or the upstream refused it with a 4xx other than 429 | no |
+| `no_upstream` | a route whose wire format has no configured upstream | no |
+| `route` | unknown path or method on the proxy itself | no |
+| `guard` | the request guard refused it (cross-site, bad host or content type) | no |
+| `upstream_timeout` | connect, first byte, idle gap or total timeout | yes |
+| `upstream_rate_limit` | the upstream answered 429 (rate or concurrency limit) or sent a rate-limit error event | yes |
+| `upstream_error` | the upstream answered 5xx/408, sent an error event, or the connection failed before any output | yes |
+| `circuit_open` | every eligible upstream is skipped by its circuit breaker | yes |
+| `stream_interrupted` | the upstream connection failed after some output was already relayed | yes |
+| `quiver_internal` | an unexpected failure inside Quiver itself (details are logged, not sent) | no |
+
+`retryable` says whether the fault is transient. `upstream` (scheme, host and path only: no
+credentials or query string) is included when an upstream was involved, and `attempts` counts
+upstream tries made for the request, including retries, fallbacks and output-cap probes. The
+provider error `type` is mapped per format: for example `upstream_rate_limit` becomes
+`rate_limit_error` in both; `upstream_timeout` becomes `timeout_error`; `circuit_open` is
+`overloaded_error` for Anthropic and `service_unavailable_error` for OpenAI; an upstream's own
+4xx body is passed through with its type, message and extra fields intact plus the `quiver`
+object. A mid-stream error event carries the same `quiver` object (top level beside `error`).
+
 ## Known limitations
 
 - Quiver is early, alpha software. Expect changes.

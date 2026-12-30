@@ -32,6 +32,32 @@ Living report, updated as work lands. Newest first.
 - Tests: `tests/test_decision_rule_data.py` (blind5: 30 tasks, 10/10/10, demo tools only).
 - Decisions and numbers follow in the next entries once the pre-registered runs finish.
 
+## 2026-12-30: proxy error fault types (HANDOFF item 8)
+
+**Done**
+- `src/quiver/faults.py`: stable fault taxonomy for proxy errors — `request`, `no_upstream`,
+  `route`, `guard`, `upstream_timeout`, `upstream_rate_limit`, `upstream_error`,
+  `circuit_open`, `stream_interrupted`, `quiver_internal` — with `retryable`, a sanitised
+  `upstream` (no credentials or query string) and `attempts` (retries, fallbacks and output-cap
+  probes counted). Provider error `type` is mapped sensibly per wire format.
+- Every error response from the proxy app (HTTP errors from `_error_response` and
+  `_client_error`, 404/405 route errors, guard refusals, internal failures) and every
+  mid-stream error event (Anthropic `error` event, OpenAI error chunk + `[DONE]`) carries a
+  top-level `quiver` object beside the valid Anthropic/OpenAI error envelope. Upstream 4xx
+  bodies are kept with their fields and extras, with the `quiver` object added; an internal
+  fault sends a fixed message instead of the exception text. Mid-stream error events keep the
+  provider's own error type when the upstream sent one.
+- `UpstreamError` gains `fault` and `attempts`; retries, router fallbacks and cap-field probes
+  accumulate attempts; `str(UpstreamError)` shows the sanitised upstream URL only.
+- Provider stream error events keep their class: `rate_limit_error` / `rate_limit_exceeded` /
+  `slow_down` become `rate_limit` (fault `upstream_rate_limit`, HTTP 429, retryable), server
+  errors stay retryable `upstream_error`, and only other stream errors are request faults.
+- Tests: `tests/test_faults.py` (17: each fault class in both wire formats via the ASGI app,
+  mid-stream stream-interrupted/upstream-error/quiver-internal events in both formats, stream
+  rate-limit events before and after output, redaction of credentials/query strings, timeout
+  mapping, provider type mapping). 317 tests pass, ruff clean. No retrieval change; no blind
+  run.
+
 ## 2026-12-29: learned fusion weights (HANDOFF item 1, opt-in)
 
 **Done**
