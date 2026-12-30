@@ -2,6 +2,33 @@
 
 Living report, updated as work lands. Newest first.
 
+## 2026-12-30: realistic demo schemas + learned grounding re-test (HANDOFF item 9, still opt-in)
+
+**Done**
+- The demo fleet's schemas now declare realistic value metadata (`examples`, `default`,
+  `enum`, `format`) for the parameters requests carry (paths, files, repos, branches, URLs,
+  channels, thread timestamps, Jira keys, ISO dates/times, emails, IDs, images, ports), the
+  way real MCP servers declare them; the keyword index and prompts do not read it, and the
+  default regex eval numbers are unchanged.
+- Learned grounding: the amendment-1 "named values must be value-like" rule is now also
+  enforced when a parameter declares plain-word examples ("project root", "release branch"
+  no longer ground); found on demo dev, kept.
+- Pre-registration and results: `evals/PREREG-grounding-default.md`; raw numbers in
+  `evals/real-fixes/grounding-default-learned.json` and `grounding-default-regex.json`.
+
+**Numbers vs main (keyword-only)**
+- ToolRet blind complete@5/@10: ToolBench 0–199 35.0/48.0 → 37.0/47.5; ToolBench 200–399
+  28.0/39.5 → 29.0/39.0; ToolLens 9.0/15.0 → 10.5/16.0; ReverseChain 5.5/6.0 → 5.5/7.0;
+  T-Eval step 38.0/64.0 → 36.0/64.0; AutoTools music, API-Bank, AppBench identical. Sum
+  @5+@10 498.3 → 501.8 (+3.5).
+- Demo blind complete@3/5/8: blind 68/84/92 → 76/88/92; blind2 60/80/87 → 63/87/93; blind3
+  80/93/97 → 63/87/93 (−2 tasks at k=5); blind4 80/90/95 → 75/85/90 (−1 task at k=5, −1 at
+  k=8).
+
+**Decision:** rule (b) fails (T-Eval step −2.0 at @5) and rule (c) fails (blind3), so
+learned grounding stays opt-in behind `QUIVER_GROUNDING=learned`; the regex default is
+unchanged.
+
 ## 2026-12-30: default decision rule and fresh re-test of the three opt-in features (prereg)
 
 **Done**

@@ -357,6 +357,15 @@ class Grounder:
         # Free text: only a span that looks like a value rather than a word of the sentence.
         return self.value_like(text)
 
+    def _named_possible(self, p: Param, text: str) -> bool:
+        """A value next to the parameter's own name. It must still look like a value: declaring
+        an example like "users" for a table name does not make every word before "table" one."""
+        if p.numeric and p.pattern is None and text.replace(".", "", 1).isdigit():
+            return True
+        if p.pattern is not None and not p.fine and len(text) <= 100 and p.pattern.fullmatch(text):
+            return True
+        return self._possible(p, text) and self.value_like(text)
+
     def ground(self, text: str) -> list[tuple[str, int, float, str]]:
         """Every (span, parameter index, strength, how) with strength > 0."""
         words = text.split()
@@ -389,7 +398,7 @@ class Grounder:
                         for i in cands:
                             if own & self.params[i].name_tokens:
                                 continue  # "phone number": the span is the parameter's own name
-                            if self._possible(self.params[i], sp.text):
+                            if self._named_possible(self.params[i], sp.text):
                                 out.append((sp.text, i, idf, "named"))
         return out
 

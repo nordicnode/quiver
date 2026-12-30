@@ -54,6 +54,27 @@ def test_named_values_and_supplied_ids():
     assert "docker__run_container" in g.tool_scores("run it on port 8080")
 
 
+def test_plain_words_next_to_a_parameter_name_do_not_ground():
+    cat = Catalog()
+    for r in demo_records():
+        cat.add(r)
+    g = Grounder(cat)
+    for t in ("List the files in the project root and read the package manifest.",
+              "Find the README in the project folder and fix the typo in the install section."):
+        assert not g.supplied("sentry__list_issues", "project", t)
+
+
+def test_demo_schema_metadata_grounds_a_channel_and_a_port():
+    cat = Catalog()
+    for r in demo_records():
+        cat.add(r)
+    g = Grounder(cat)
+    t = "Read yesterday's messages in the #incidents channel and reply in the thread about the outage."
+    assert g.supplied("slack__slack_get_channel_history", "channel_id", t)
+    assert g.named_servers("Find who is in the Slack workspace and DM the on-call engineer.") == {}
+    assert "docker__run_container" in g.tool_scores("run it on port 8080")
+
+
 def test_observed_argument_shapes_teach_a_parameter():
     rec = ToolRecord("shop", "get_order", "Get an order.", {"type": "object", "properties": {"ref": {"type": "string"}}})
     other = ToolRecord("crm", "find", "Find a customer.", {"type": "object", "properties": {"q": {"type": "string"}}})
