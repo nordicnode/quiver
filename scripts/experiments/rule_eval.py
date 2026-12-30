@@ -40,9 +40,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -63,6 +65,7 @@ MAX_DENSE_TOOLS = 4000
 KS_OUTSIDE = (5, 10)
 KS_DEMO = (3, 5, 8)
 MAX_TOOLS = 10
+HARNESS = "unknown"
 
 # ToolBench requests 400-1099 (seed-7 order) plus every ToolRet test set never evaluated
 # before (the repo's evals, docs, STATUS and experiment JSONs name none of them).
@@ -127,6 +130,40 @@ def api_servers(recs: list[ToolRecord]) -> list[ToolRecord]:
     return out
 
 
+def harness_commit() -> str:
+    """The git commit of the worktree running the harness; stored with every cell so that
+    cells from different harness versions are never mixed."""
+    try:
+        out = subprocess.run(["git", "-C", str(WT), "rev-parse", "HEAD"], capture_output=True, text=True,
+                             check=False)
+    except OSError:
+        return "unknown"
+    return out.stdout.strip() or "unknown"
+
+
+def tasks_hash(queries, corpus: str = "") -> str:
+    """Hash of the task data a cell ran on: every (request, needed tools) pair plus the corpus ids."""
+    h = hashlib.sha256()
+    for q, need in queries:
+        h.update(q.encode())
+        h.update(b"\0")
+        h.update("\0".join(need).encode())
+        h.update(b"\0\0")
+    if corpus:
+        h.update(corpus.encode())
+    return h.hexdigest()[:16]
+
+
+def cell_status(data: dict, key: str, cond: str, harness: str, data_hash: str) -> str:
+    """'missing' (no cell), 'ok' (same harness commit and same task data), or 'stale'."""
+    cell = data.get(key, {}).get(cond)
+    if not cell:
+        return "missing"
+    if cell.get("harness") != harness or cell.get("data") != data_hash:
+        return "stale"
+    return "ok"
+
+
 def _bucket(n: int) -> str:
     return str(n) if n < 4 else "4+"
 
@@ -154,14 +191,22 @@ def _summarise(results: dict[int, list[tuple[bool, float]]], queries) -> dict:
     return out
 
 
-async def run_outside(set_name: str, limit: int, offset: int, cond: str, dense: str | None,
-                      grouping: str, data_dir: Path, ks=KS_OUTSIDE) -> dict:
+def outside_data(set_name: str, limit: int, offset: int, grouping: str,
+                 dense: str | None = None):
+    """The records, requests and data hash of one outside set, as the gateway will see them."""
     recs, queries = load(Path(DATA), set_name, limit, 7, offset)
     dense_mode = bool(dense and dense != "none")
     if dense_mode and (set_name in HYBRID_EXCLUDED or len(recs) > MAX_DENSE_TOOLS):
         raise ValueError(f"{set_name} ({len(recs)} tools) is excluded from hybrid mode")
     if grouping == "api":
         recs = api_servers(recs)
+    dh = tasks_hash(queries, "|".join(sorted(str(r.source_id) for r in recs)))
+    return recs, queries, dh
+
+
+async def run_outside(set_name: str, recs: list[ToolRecord], queries, cond: str, dense: str | None,
+                      data_dir: Path, dh: str, ks=KS_OUTSIDE) -> dict:
+    dense_mode = bool(dense and dense != "none")
     by_q = {r.qualified: r.source_id for r in recs}
     cap = apply_condition(cond)
     cfg = Config()
@@ -192,11 +237,12 @@ async def run_outside(set_name: str, limit: int, offset: int, cond: str, dense: 
             results[k].append(score(got, need))
     out = _summarise(results, queries)
     out.update({"mode": mode, "tools": len(gw.catalog), "blocked": len(gw.blocked), "empty": empty,
-                "tools_raw": len(recs), "seconds": round(time.time() - t0, 1)})
+                "tools_raw": len(recs), "seconds": round(time.time() - t0, 1),
+                "harness": HARNESS, "data": dh})
     return out
 
 
-async def run_demo(name: str, tasks, cond: str, dense: str | None, data_dir: Path) -> dict:
+async def run_demo(name: str, tasks, cond: str, dense: str | None, data_dir: Path, dh: str) -> dict:
     from quiver.demo import demo_servers
 
     cap = apply_condition(cond)
@@ -219,7 +265,7 @@ async def run_demo(name: str, tasks, cond: str, dense: str | None, data_dir: Pat
                 got = [t["name"] for t in res["tools"]]
                 results[k].append(score(got, need))
     out = _summarise(results, tasks)
-    out["mode"] = mode
+    out.update({"mode": mode, "harness": HARNESS, "data": dh})
     return out
 
 
@@ -256,8 +302,19 @@ async def main_async(args) -> None:
                 if only and name not in only:
                     continue
                 key = f"demo-{name}"
+                dh = tasks_hash(tasks)
+                status = cell_status(data, key, cond, HARNESS, dh)
+                if status == "ok" and not args.force:
+                    print(f"  {key:14} {cond:10} already done by this harness, skipping", flush=True)
+                    continue
+                if status == "stale" and not args.force:
+                    old = data[key][cond]
+                    raise SystemExit(
+                        f"{key} {cond}: stored cell came from harness {old.get('harness')} on data "
+                        f"{old.get('data')}; current harness {HARNESS}, data {dh}. Re-run with --force "
+                        "to recompute it.")
                 t0 = time.time()
-                res = await run_demo(name, tasks, cond, args.dense, data_dir)
+                res = await run_demo(name, tasks, cond, args.dense, data_dir, dh)
                 data.setdefault(key, {})[cond] = res
                 print(f"  {key:14} {cond:10} " + " ".join(
                     f"@{k} {res[f'c{k}']:5.1f}" for k in KS_DEMO) + f"  ({time.time() - t0:.0f}s)", flush=True)
@@ -274,13 +331,25 @@ async def main_async(args) -> None:
                           flush=True)
                     continue
                 key = label if args.sets == "old" else f"fresh-{label}"
+                recs, queries, dh = outside_data(set_name, limit, offset, args.grouping, args.dense)
+                status = cell_status(data, key, cond, HARNESS, dh)
+                if status == "ok" and not args.force:
+                    print(f"  {key:28} {cond:10} already done by this harness, skipping", flush=True)
+                    continue
+                if status == "stale" and not args.force:
+                    old = data[key][cond]
+                    raise SystemExit(
+                        f"{key} {cond}: stored cell came from harness {old.get('harness')} on data "
+                        f"{old.get('data')}; current harness {HARNESS}, data {dh}. Re-run with --force "
+                        "to recompute it.")
                 t0 = time.time()
-                res = await run_outside(set_name, limit, offset, cond, args.dense, args.grouping, data_dir)
+                res = await run_outside(set_name, recs, queries, cond, args.dense, data_dir, dh)
                 data.setdefault(key, {})[cond] = res
                 print(f"  {key:28} {cond:10} C@5 {res['c5']:5.1f} C@10 {res['c10']:5.1f} "
                       f"({res['tools']} tools, {time.time() - t0:.0f}s)", flush=True)
                 out_path.write_text(json.dumps(data, indent=1))
     meta["finished"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    meta["harness"] = HARNESS
     out_path.write_text(json.dumps(data, indent=1))
     print(f"wrote {out_path}")
 
@@ -293,12 +362,16 @@ def main() -> None:
     ap.add_argument("--dense", default="none", help="fastembed model name, or 'none' for keyword")
     ap.add_argument("--grouping", default="api", choices=["api", "as-loaded"])
     ap.add_argument("--only", default="", help="comma list of set names to restrict to")
+    ap.add_argument("--force", action="store_true",
+                    help="recompute cells stored by another harness commit or data; without it a stale "
+                         "cell stops the run")
     ap.add_argument("--out", required=True)
     ap.add_argument("--data-dir", default=str(WT.parent / "quiver" / ".cache" / "rule-eval" / "data"))
     ap.add_argument("--data", default=str(WT.parent / "quiver" / ".cache" / "toolret"))
     args = ap.parse_args()
-    global DATA
+    global DATA, HARNESS
     DATA = args.data
+    HARNESS = harness_commit()
     asyncio.run(main_async(args))
 
 
