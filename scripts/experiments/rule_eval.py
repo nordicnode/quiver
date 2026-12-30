@@ -58,6 +58,8 @@ from quiver.gateway import Gateway
 from quiver.usage import UsageStore
 
 CONDITIONS = ("baseline", "fusion", "split", "named_cap", "all3")
+HYBRID_EXCLUDED = ("toolbench", "toolace")  # catalogs over MAX_DENSE_TOOLS: keyword decides
+MAX_DENSE_TOOLS = 4000
 KS_OUTSIDE = (5, 10)
 KS_DEMO = (3, 5, 8)
 MAX_TOOLS = 10
@@ -155,6 +157,9 @@ def _summarise(results: dict[int, list[tuple[bool, float]]], queries) -> dict:
 async def run_outside(set_name: str, limit: int, offset: int, cond: str, dense: str | None,
                       grouping: str, data_dir: Path, ks=KS_OUTSIDE) -> dict:
     recs, queries = load(Path(DATA), set_name, limit, 7, offset)
+    dense_mode = bool(dense and dense != "none")
+    if dense_mode and (set_name in HYBRID_EXCLUDED or len(recs) > MAX_DENSE_TOOLS):
+        raise ValueError(f"{set_name} ({len(recs)} tools) is excluded from hybrid mode")
     if grouping == "api":
         recs = api_servers(recs)
     by_q = {r.qualified: r.source_id for r in recs}
@@ -172,6 +177,10 @@ async def run_outside(set_name: str, limit: int, offset: int, cond: str, dense: 
     t0 = time.time()
     gw.rebuild()
     mode = gw.retriever.mode
+    if dense_mode and mode != "hybrid":
+        raise RuntimeError(f"hybrid requested but the gateway resolved {mode!r} for {set_name}")
+    if not dense_mode and mode != "bm25":
+        raise RuntimeError(f"keyword requested but the gateway resolved {mode!r} for {set_name}")
     results: dict[int, list[tuple[bool, float]]] = {k: [] for k in ks}
     empty = 0
     for q, need in queries:
@@ -192,9 +201,7 @@ async def run_demo(name: str, tasks, cond: str, dense: str | None, data_dir: Pat
 
     cap = apply_condition(cond)
     kw = dict(_dense_kwargs(dense))
-    if dense and dense != "none":
-        # hybrid uses the packaged example requests too; the catalog is the same either way
-        pass
+    dense_mode = bool(dense and dense != "none")
     cfg = Config(servers=demo_servers(),
                  settings=Settings(data_dir=data_dir, warm_start=0, max_tools=8, **kw))
     cfg.settings.named_server_cap = cap
@@ -202,6 +209,10 @@ async def run_demo(name: str, tasks, cond: str, dense: str | None, data_dir: Pat
     mode = ""
     async with Gateway(cfg, usage=UsageStore()) as gw:
         mode = gw.retriever.mode
+        if dense_mode and mode != "hybrid":
+            raise RuntimeError(f"hybrid requested but the gateway resolved {mode!r} for demo {name}")
+        if not dense_mode and mode != "bm25":
+            raise RuntimeError(f"keyword requested but the gateway resolved {mode!r} for demo {name}")
         for task, need in tasks:
             for k in KS_DEMO:
                 res = await gw.find(task, max_tools=k, load=False)
@@ -253,9 +264,14 @@ async def main_async(args) -> None:
                 out_path.write_text(json.dumps(data, indent=1))
         else:
             sets = OLD_OUTSIDE if args.sets == "old" else FRESH_OUTSIDE
+            dense_mode = bool(args.dense and args.dense != "none")
             for set_name, limit, offset in sets:
                 label = f"{set_name}@{offset}" if offset else set_name
                 if only and label not in only and set_name not in only:
+                    continue
+                if dense_mode and args.sets == "outside" and set_name in HYBRID_EXCLUDED:
+                    print(f"  {label:28} skipped in hybrid mode (catalog over {MAX_DENSE_TOOLS} tools)",
+                          flush=True)
                     continue
                 key = label if args.sets == "old" else f"fresh-{label}"
                 t0 = time.time()
