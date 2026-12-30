@@ -2,6 +2,36 @@
 
 Living report, updated as work lands. Newest first.
 
+## 2026-12-30: default decision rule and fresh re-test of the three opt-in features (prereg)
+
+**Done**
+- **New default rule** (owner's rule) in `AGENTS.md` and `docs/HANDOFF.md` §5. Outside
+  benchmarks decide: a change can become a default when the summed complete@5 +
+  complete@10 across the held-out ToolRet sets improves and no single outside set drops by
+  more than 1 point at either k. The demo blind sets are a regression guard only: pool all
+  of them and block a default only if the pooled set drops by more than 3% of tasks at
+  k=5 or k=8, or any single task class collapses (for example the 1-tool bucket).
+  Tolerances are written in the pre-registration before any run and never adjusted after.
+- **Fresh confirmation data**, prepared and committed before any run:
+  `evals/PREREG-decision-rule.md` lists ToolBench requests 400–1099 (seed 7; the usage-lane
+  log slice, never a test slice for these features, run with the usage lane unseeded - an
+  empty usage store) and the 23 ToolRet test sets never evaluated on before
+  (`autotools-food`, `autotools-weather`, `craft-math-algebra`, `craft-tabmwp`, `craft-vqa`,
+  `gorilla-huggingface`, `gorilla-pytorch`, `gorilla-tensor`, `gpt4tools`, `gta`, `metatool`,
+  `mnms`, `rotbench`, `t-eval-dialog`, `taskbench-huggingface`, `taskbench-multimedia`,
+  `tool-be-honest`, `toolace`, `toolalpaca`, `toolbench-sam`, `toolemu`, `tooleyes`,
+  `toolink`). New demo blind set `src/quiver/evals_blind5.py`: 30 tasks, 10 each of 2-, 3-
+  and 4-tool tasks, written before any run.
+- **Harness** `scripts/experiments/rule_eval.py` measures all five conditions (`baseline`
+  main defaults, `fusion` = `QUIVER_FUSION=learned`, `split` = `QUIVER_SPLIT=1`,
+  `named_cap` = `settings.named_server_cap: true`, `all3`) through `Gateway.find` (planner +
+  per-server cap), keyword and hybrid; `scripts/experiments/rule_check.py` applies the rule.
+  Baseline parity verified on old data: demo gateway baseline identical to
+  `evals/named-server-cap/main.json`; ToolBench 0–199 keyword gateway baseline 35.5/45.5
+  against the recorded planner-only 35.0/48.0.
+- Tests: `tests/test_decision_rule_data.py` (blind5: 30 tasks, 10/10/10, demo tools only).
+- Decisions and numbers follow in the next entries once the pre-registered runs finish.
+
 ## 2026-12-29: learned fusion weights (HANDOFF item 1, opt-in)
 
 **Done**
