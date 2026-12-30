@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import Any
 
 from quiver.catalog import SEP, Catalog, ToolRecord
+from quiver.faults import INTERNAL_MESSAGE, error_details, fault_details, provider_error_type
 from quiver.gateway import short_description, slim_schema
 from quiver.pinned import (
     CALL_TOOL,
@@ -546,7 +547,7 @@ class LoadoutProxy:
                f"{UPSTREAM_FLAG[shape]} URL (or set {UPSTREAM_ENV[shape]}).")
         body = ({"type": "error", "error": {"type": "not_found_error", "message": msg}} if shape == "anthropic"
                 else {"error": {"type": "invalid_request_error", "code": "no_upstream", "message": msg}})
-        raise UpstreamError("client", msg, 404, body, upstream="quiver")
+        raise UpstreamError("client", msg, 404, body, upstream="quiver", fault="no_upstream")
 
     def router(self, shape: str) -> UpstreamRouter:
         """Primary upstream for a wire shape, then the configured fallbacks of that shape."""
@@ -589,10 +590,13 @@ class LoadoutProxy:
         the request's own and that refusal is raised."""
         fields = self.cap_fields(body, shape)
         probing = len(fields) > 1
+        attempts = 0
         for i, field_ in enumerate(fields):
             try:
                 resp = await send(body if field_ is None else {**body, field_: self.resilience.default_max_tokens})
             except UpstreamError as e:
+                attempts += e.attempts
+                e.attempts = attempts
                 refused = (e.kind == "client" and e.status in (400, 422) and not e.delivered
                            and e.upstream in ("", self.upstream_for(shape)))
                 if not (probing and refused) or i + 1 == len(fields):
@@ -1156,12 +1160,16 @@ class LoadoutProxy:
                 raise  # nothing sent yet: the caller answers with a plain HTTP error
             if isinstance(e, UpstreamError):
                 log.warning("upstream failed mid-stream: %s", e)
+                details = error_details(e, streaming=True)
                 err = e.body.get("error") if isinstance(e.body, dict) else None
-                kind = err.get("type") if isinstance(err, dict) and isinstance(err.get("type"), str) else e.kind
-                await relay.error(kind, str(e))
+                provider_type = err.get("type") if isinstance(err, dict) and isinstance(err.get("type"), str) else None
+                kind = provider_type or provider_error_type(shape.name, details["fault"], e.status, e.kind)
+                await relay.error(kind, str(e), quiver=details)
             else:
                 log.exception("streaming failed")
-                await relay.error("api_error", str(e))
+                details = fault_details("quiver_internal")
+                kind = provider_error_type(shape.name, "quiver_internal")
+                await relay.error(kind, INTERNAL_MESSAGE, quiver=details)
 
     async def _live(self, shape: Shape, relay: Relay, work: dict[str, Any], headers: dict[str, str],
                     policy: _Live) -> None:
@@ -1390,20 +1398,55 @@ def sse_from_chat_completion(resp: dict[str, Any], include_usage: bool = False):
         yield sse_text("", data, named=False)
 
 
+def _error_object(raw: Any, default_type: str, default_message: str) -> dict[str, Any]:
+    """A provider error object with required ``type`` and ``message`` strings, keeping its
+    other fields."""
+    err = dict(raw) if isinstance(raw, dict) else {}
+    if not isinstance(err.get("type"), str) or not err["type"]:
+        err["type"] = default_type
+    if not isinstance(err.get("message"), str) or not err["message"]:
+        err["message"] = default_message
+    return err
+
+
+def _provider_fault_body(e: UpstreamError, shape: str, status: int, details: dict[str, Any]) -> dict[str, Any]:
+    """A provider's own 4xx body with the quiver fault object added. A body that is already a
+    valid error envelope for the format is kept (fields and extras intact); anything else is
+    wrapped in the format's envelope so the required fields stay valid."""
+    body = e.body if isinstance(e.body, dict) else {}
+    default_type = provider_error_type(shape, details["fault"], status, e.kind)
+    default_message = str(e)
+    if shape == "anthropic":
+        if body.get("type") == "error" and isinstance(body.get("error"), dict):
+            return {**body, "error": _error_object(body["error"], default_type, default_message),
+                    "quiver": details}
+        raw = body.get("error") if isinstance(body.get("error"), dict) else body
+        return {"type": "error", "error": _error_object(raw, default_type, default_message), "quiver": details}
+    if isinstance(body.get("error"), dict):
+        return {**body, "error": _error_object(body["error"], default_type, default_message),
+                "quiver": details}
+    return {"error": _error_object(body, default_type, default_message), "quiver": details}
+
+
 def _error_response(e: UpstreamError, shape: str):
     """An upstream failure in the client's own error format, with the provider's status when
-    there was one, and Retry-After when the wait is known."""
+    there was one, Retry-After when the wait is known, and a ``quiver`` fault object."""
     from starlette.responses import JSONResponse
 
-    status = e.status or {"timeout": 504, "rate_limit": 429, "concurrency": 429, "circuit_open": 503}.get(e.kind, 502)
+    status = e.status or {"client": 400, "timeout": 504, "rate_limit": 429, "concurrency": 429,
+                          "circuit_open": 503}.get(e.kind, 502)
     headers = {"retry-after": str(max(1, round(e.retry_after)))} if e.retry_after is not None else None
-    if e.kind == "client" and isinstance(e.body, dict):
-        return JSONResponse(e.body, status_code=status, headers=headers)  # the request's own fault: as sent
+    details = error_details(e)
+    if e.kind == "client" and e.status is not None and isinstance(e.body, dict):
+        return JSONResponse(_provider_fault_body(e, shape, status, details), status_code=status, headers=headers)
+    message = str(e)
     if shape == "anthropic":
-        etype = {429: "rate_limit_error", 503: "overloaded_error", 529: "overloaded_error"}.get(status, "api_error")
-        return JSONResponse({"type": "error", "error": {"type": etype, "message": str(e)}}, status_code=status,
-                            headers=headers)
-    return JSONResponse({"error": {"type": e.kind, "message": str(e)}}, status_code=status, headers=headers)
+        etype = provider_error_type("anthropic", details["fault"], status, e.kind)
+        body: dict[str, Any] = {"type": "error", "error": {"type": etype, "message": message}, "quiver": details}
+        return JSONResponse(body, status_code=status, headers=headers)
+    etype = provider_error_type("openai", details["fault"], status, e.kind)
+    return JSONResponse({"error": {"type": etype, "message": message}, "quiver": details},
+                        status_code=status, headers=headers)
 
 
 LOOPBACK_NAMES = ("localhost",)
@@ -1478,20 +1521,23 @@ class RequestGuard:
         return None
 
 
-def _client_error(status: int, message: str, shape: str):
+def _client_error(status: int, message: str, shape: str, fault: str = "request"):
     from starlette.responses import JSONResponse
 
+    details = fault_details(fault)
     if shape == "anthropic":
         etype = "permission_error" if status == 403 else "invalid_request_error"
-        return JSONResponse({"type": "error", "error": {"type": etype, "message": message}}, status_code=status)
+        body: dict[str, Any] = {"type": "error", "error": {"type": etype, "message": message}, "quiver": details}
+        return JSONResponse(body, status_code=status)
     return JSONResponse({"error": {"type": "invalid_request_error", "code": {403: "forbidden"}.get(status),
-                                   "message": message}}, status_code=status)
+                                   "message": message}, "quiver": details}, status_code=status)
 
 
 def build_app(proxy: LoadoutProxy, guard: RequestGuard | None = None):
     """The proxy's HTTP app. ``guard`` decides which requests are refused before they reach
     the proxy (default: :class:`RequestGuard` with no extra origins or hosts)."""
     from starlette.applications import Starlette
+    from starlette.exceptions import HTTPException
     from starlette.requests import Request
     from starlette.responses import JSONResponse, StreamingResponse
     from starlette.routing import Route
@@ -1500,9 +1546,40 @@ def build_app(proxy: LoadoutProxy, guard: RequestGuard | None = None):
         if isinstance(e, UpstreamError):
             return _error_response(e, shape)
         log.exception("upstream failed")
-        err = {"type": "api_error", "message": str(e)}
-        return JSONResponse({"type": "error", "error": err} if shape == "anthropic" else {"error": err},
-                            status_code=502)
+        details = fault_details("quiver_internal")
+        message = INTERNAL_MESSAGE
+        if shape == "anthropic":
+            body: dict[str, Any] = {
+                "type": "error",
+                "error": {"type": provider_error_type("anthropic", "quiver_internal"), "message": message},
+                "quiver": details,
+            }
+            return JSONResponse(body, status_code=502)
+        return JSONResponse({"error": {"type": provider_error_type("openai", "quiver_internal"),
+                                       "message": message}, "quiver": details}, status_code=502)
+
+    async def route_error(request: Request, exc: HTTPException):
+        path = request.url.path
+        shape = "anthropic" if path.startswith("/v1/messages") else "openai"
+        status = exc.status_code
+        details = fault_details("route")
+        if status == 404:
+            message = (f"No proxy route at {path}. Quiver serves /v1/messages, /v1/chat/completions "
+                       f"and /quiver/stats.")
+            code = "route_not_found"
+        else:
+            message = f"Method {request.method} is not allowed at {path}."
+            code = "method_not_allowed"
+        if shape == "anthropic":
+            body: dict[str, Any] = {
+                "type": "error",
+                "error": {"type": provider_error_type("anthropic", "route", status), "message": message},
+                "quiver": details,
+            }
+        else:
+            body = {"error": {"type": "invalid_request_error", "code": code, "message": message},
+                    "quiver": details}
+        return JSONResponse(body, status_code=status)
 
     async def live(events: AsyncIterator[str], shape: str):
         # Hold the response until the first event: a request that fails before any output
@@ -1533,13 +1610,13 @@ def build_app(proxy: LoadoutProxy, guard: RequestGuard | None = None):
         refused = guard.refusal(request.method, headers)
         if refused:
             log.warning("refused %s %s: %s", request.method, request.url.path, refused[1])
-            return None, _client_error(*refused, shape)
+            return None, _client_error(*refused, shape, fault="guard")
         try:
             body = await request.json()
         except ValueError as e:
-            return None, _client_error(400, f"The request body is not valid JSON: {e}", shape)
+            return None, _client_error(400, f"The request body is not valid JSON: {e}", shape, fault="request")
         if not isinstance(body, dict):
-            return None, _client_error(400, "The request body must be a JSON object.", shape)
+            return None, _client_error(400, "The request body must be a JSON object.", shape, fault="request")
         return (body, headers), None
 
     async def messages(request: Request):
@@ -1569,7 +1646,7 @@ def build_app(proxy: LoadoutProxy, guard: RequestGuard | None = None):
     async def stats(request: Request):
         refused = guard.refusal(request.method, {k.lower(): v for k, v in request.headers.items()})
         if refused:
-            return _client_error(*refused, "openai")
+            return _client_error(*refused, "openai", fault="guard")
         return JSONResponse(proxy.stats)
 
     return Starlette(routes=[
@@ -1577,4 +1654,4 @@ def build_app(proxy: LoadoutProxy, guard: RequestGuard | None = None):
         Route("/v1/chat/completions", chat, methods=["POST"]),
         Route("/chat/completions", chat, methods=["POST"]),
         Route("/quiver/stats", stats),
-    ])
+    ], exception_handlers={404: route_error, 405: route_error})
