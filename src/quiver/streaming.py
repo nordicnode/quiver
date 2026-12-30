@@ -374,7 +374,7 @@ class Relay:
     async def finish(self, stop: str | None, usage: dict[str, Any] | None, note: dict[str, Any] | None = None) -> None:
         raise NotImplementedError
 
-    async def error(self, kind: str, message: str) -> None:
+    async def error(self, kind: str, message: str, quiver: dict[str, Any] | None = None) -> None:
         """End the stream with an error event (only once something has gone out)."""
         raise NotImplementedError
 
@@ -493,11 +493,13 @@ class AnthropicRelay(Relay):
         await self._send({"type": "message_stop"})
         self.finished = True
 
-    async def error(self, kind: str, message: str) -> None:
+    async def error(self, kind: str, message: str, quiver: dict[str, Any] | None = None) -> None:
         etype = kind if kind.endswith("_error") else {
             "rate_limit": "rate_limit_error", "concurrency": "rate_limit_error", "circuit_open": "overloaded_error",
             "timeout": "timeout_error"}.get(kind, "api_error")
-        d = {"type": "error", "error": {"type": etype, "message": message}}
+        d: dict[str, Any] = {"type": "error", "error": {"type": etype, "message": message}}
+        if quiver is not None:
+            d["quiver"] = quiver
         self.delivered = True
         await self._emit(sse_text("error", json.dumps(d, ensure_ascii=False)))
         self.finished = True
@@ -607,9 +609,12 @@ class OpenAIRelay(Relay):
         await self._emit("data: [DONE]\n\n")
         self.finished = True
 
-    async def error(self, kind: str, message: str) -> None:
+    async def error(self, kind: str, message: str, quiver: dict[str, Any] | None = None) -> None:
         self.delivered = True
-        await self._emit(sse_text("", json.dumps({"error": {"type": kind, "message": message}}), named=False))
+        body: dict[str, Any] = {"error": {"type": kind, "message": message}}
+        if quiver is not None:
+            body["quiver"] = quiver
+        await self._emit(sse_text("", json.dumps(body, ensure_ascii=False), named=False))
         await self._emit("data: [DONE]\n\n")
         self.finished = True
 
